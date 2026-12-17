@@ -40,7 +40,7 @@ class FocusStudyApp {
     startCloud(store);
     this.route.subjectId =
       store.state.profile.lastSubjectId || store.getSubjects()[0]?.id || 'russian';
-    store.subscribe(() => this.render());
+    store.subscribe((_, background) => this.render(background));
     this.registerServiceWorker();
     this.render();
   }
@@ -48,7 +48,7 @@ class FocusStudyApp {
   updateStatus() {
     const warning = document.getElementById('save-warning');
     warning.hidden = !store.saveFailed;
-    warning.querySelector('span').textContent = store.localStatus;
+    if (store.saveFailed) warning.querySelector('span').textContent = store.localStatus;
     const strip = this.root.querySelector('.sync-strip');
     if (!strip) return;
     const toggle = document.getElementById('toggle-sync-strip');
@@ -58,7 +58,9 @@ class FocusStudyApp {
     this.root.classList.toggle('without-sync-strip', strip.hidden);
     const message = store.dirty || store.saveFailed ? store.localStatus : store.cloudStatus || store.localStatus;
     strip.classList.toggle('warning', /ошибк|конфликт|приостанов|офлайн|нет сети/i.test(message));
-    strip.querySelector('span').textContent = message.length > 65 ? 'Проверьте синхронизацию в настройках' : message;
+    const label = strip.querySelector('span');
+    const text = message.length > 65 ? 'Проверьте синхронизацию в настройках' : message;
+    if (!label.hidden && label.textContent !== text) label.textContent = text;
     const button = strip.querySelector('button');
     button.hidden = !this.waiting;
     button.onclick = async () => {
@@ -70,7 +72,8 @@ class FocusStudyApp {
     const diagnostics = document.getElementById('save-diagnostics');
     if (diagnostics) {
       const time = store.lastSavedAt ? new Date(store.lastSavedAt).toLocaleTimeString('ru-RU') : '—';
-      diagnostics.textContent = 'Последняя запись на устройстве · ' + time + ' · ' + (this.offlineStatus || 'Проверяем офлайн-режим');
+      const info = 'Последняя запись на устройстве · ' + time + ' · ' + (this.offlineStatus || 'Проверяем офлайн-режим');
+      if (diagnostics.textContent !== info) diagnostics.textContent = info;
     }
   }
 
@@ -206,13 +209,21 @@ class FocusStudyApp {
     const mm = String(Math.floor(this.timer.remainingSeconds / 60)).padStart(2, '0');
     const ss = String(this.timer.remainingSeconds % 60).padStart(2, '0');
     const subj = store.getSubject(this.timer.subjectId);
+    const clock = this.islandRoot.querySelector('#focus-clock');
+    if (clock) {
+      clock.textContent = mm + ':' + ss;
+      this.islandRoot.querySelector('.island-dot').classList.toggle('paused', this.timer.paused);
+      this.islandRoot.querySelector('#isl-pause').textContent = this.timer.paused ? 'Старт' : 'Пауза';
+      this.islandRoot.querySelector('#focus-subject').textContent = subj?.shortName || 'Фокус';
+      return;
+    }
 
     this.islandRoot.innerHTML = `
       <div class="focus-island-wrap">
         <div class="focus-island">
           <span class="island-dot ${this.timer.paused ? 'paused' : ''}"></span>
-          <span>${escapeHtml(subj?.shortName || 'Фокус')}</span>
-          <span class="tabular" style="font-family:var(--font-mono); font-size:13.5px;">${mm}:${ss}</span>
+          <span id="focus-subject">${escapeHtml(subj?.shortName || 'Фокус')}</span>
+          <span id="focus-clock" class="tabular" style="font-family:var(--font-mono); font-size:13.5px;">${mm}:${ss}</span>
           <button class="island-btn" id="isl-pause">${this.timer.paused ? 'Старт' : 'Пауза'}</button>
           <button class="island-btn" id="isl-stop">Стоп</button>
         </div>
@@ -223,7 +234,8 @@ class FocusStudyApp {
     this.islandRoot.querySelector('#isl-stop').onclick = () => this.finishFocusTimer(false);
   }
 
-  render() {
+  render(background = false) {
+    const previousY = window.scrollY;
     const mistakesCount = (store.state.mistakes || []).length;
     const navApi = {
       navigate: (t) => this.navigate(t),
@@ -282,6 +294,11 @@ class FocusStudyApp {
 
     this.updateStatus();
     this.renderFocusIsland();
+    if (background && viewMount.isConnected) {
+      const page = viewMount.querySelector('.page-container');
+      if (page) page.style.animation = 'none';
+      if (window.scrollY !== previousY) window.scrollTo({top:previousY, behavior:'instant'});
+    }
   }
 }
 

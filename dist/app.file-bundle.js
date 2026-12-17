@@ -2423,6 +2423,10 @@ class StudyStore {
   }
 
   bindLifecycleFlush() {
+    const pauseRefresh = () => { this.resumeRefreshAt = performance.now() + 500; };
+    for (const event of ['scroll', 'touchstart', 'touchmove', 'touchend']) {
+      window.addEventListener(event, pauseRefresh, {passive: true, capture: true});
+    }
     const flush = () => {
       if (this.saveDebounceTimer) {
         clearTimeout(this.saveDebounceTimer);
@@ -2458,23 +2462,28 @@ class StudyStore {
       const row = await idb.readWorkspace(mode);
       if (!row || this.mode !== mode || this.dirty || this.busy ||
           (row.revision ?? row.updatedAt) === idb.versions.get(mode)) return;
-      if (this.editing()) {
+      if (this.scrolling() || this.editing()) {
         clearTimeout(this.refreshTimer);
         this.refreshTimer = setTimeout(() => this.refreshTab(), 2000);
         return;
       }
       idb.versions.set(mode, row.revision ?? row.updatedAt);
       this.state = this.mergeWithDefaults(mode === 'personal' ? PERSONAL_EMPTY_DATA : DEMO_DATA, row.payload);
+      this.change++;
       this.lastSavedAt = row.updatedAt;
       this.report('Обновлено из другой вкладки');
-      this.notify();
+      this.notify(true);
     } catch (error) {
       this.report(error.message, true);
     }
   }
 
+  scrolling() {
+    return performance.now() < this.resumeRefreshAt;
+  }
+
   editing() {
-    return Boolean(document.querySelector('#modal-root:not(:empty), input:focus, textarea:focus, [contenteditable]:focus, #btn-finish-test'));
+    return Boolean(document.querySelector('#modal-root:not(:empty), input:focus, textarea:focus, select:focus, [contenteditable]:focus, #btn-finish-test'));
   }
 
   loadFallbackLocalStorage(mode) {
@@ -2565,8 +2574,8 @@ class StudyStore {
     return () => this.listeners.delete(fn);
   }
 
-  notify() {
-    for (const fn of this.listeners) fn(this.state);
+  notify(background = false) {
+    for (const fn of this.listeners) fn(this.state, background);
   }
 
   // --- Subjects Management ---
@@ -3289,7 +3298,7 @@ class StudyStore {
       this.lastSavedAt = new Date().toISOString();
       this.report('Данные восстановлены');
       if (publish) this.onLocalCommit?.();
-      this.notify();
+      this.notify(!publish);
     } finally {
       this.busy = false;
       shell.inert = previous;
@@ -3475,11 +3484,15 @@ const cloudKey = 'study.session.' + projectUrl;
 const cloudMeta = 'study.base.' + projectUrl;
 let localStore, timerCloud, liveSocket, cloudBusy = false, cloudPending = false;
 let cloudStatus = '', cloudConflict = null, cloudPanel = null;
+let lastSync = null;
 
 function cloudReport(message) {
   cloudStatus = message;
-  localStore.cloudStatus = cloudSession && localStore.mode === 'personal' ? message : '';
-  localStore.onStatus?.();
+  const visible = cloudSession && localStore.mode === 'personal' ? message : '';
+  if (localStore.cloudStatus !== visible) {
+    localStore.cloudStatus = visible;
+    localStore.onStatus?.();
+  }
   cloudPanel?.();
 }
 
@@ -3494,6 +3507,7 @@ function scheduleCloud(delay = 800) {
 }
 
 function saveSession(data) {
+  lastSync = null;
   liveSocket?.close();
   liveSocket = null;
   cloudConflict = null;
@@ -3516,6 +3530,7 @@ function startCloud(store) {
   }
   window.addEventListener('storage', e => {
     if (e.key !== cloudKey) return;
+    lastSync = null;
     liveSocket?.close();
     cloudSession = JSON.parse(e.newValue);
     cloudConflict = null;
@@ -3580,6 +3595,7 @@ async function syncWorkspace(choice) {
   const store = localStore;
   let session = cloudSession;
   if (!session || store.mode !== 'personal' || !navigator.onLine || store.dirty || store.busy) return;
+  if (!choice && store.scrolling()) return scheduleCloud(650);
   const change = store.change;
   const active = () => session === cloudSession && store.mode === 'personal' &&
     !store.busy && !store.dirty && store.change === change;
@@ -3594,26 +3610,36 @@ async function syncWorkspace(choice) {
     }
     subscribeCloud(session);
     const user = session.user.id;
-    const saved = await idb.getMeta(cloudMeta);
-    const base = saved?.user === user ? saved : null;
     const path = '/rest/v1/study_backups?user_id=eq.' + user;
     const [head] = await cloudRequest(path + '&select=revision', undefined, session);
     if (!active()) return;
+    if (!choice && store.scrolling()) return scheduleCloud(650);
+    const revision = head?.revision;
+    const localRevision = idb.versions.get('personal');
+    // Realtime echoes and polling usually return the same pair of revisions.
+    if (revision && localRevision && lastSync?.user === user &&
+        lastSync.revision === revision && lastSync.localRevision === localRevision &&
+        lastSync.change === change && !cloudConflict) {
+      if (cloudStatus !== 'Синхронизировано') cloudReport('Синхронизировано');
+      return;
+    }
+    const saved = await idb.getMeta(cloudMeta);
+    const base = saved?.user === user ? saved : null;
     if (!await idb.current('personal')) return store.refreshTab();
     if (!active()) return;
-    const revision = head?.revision;
     const key = workspaceKey(store.state);
-    let workspace = JSON.parse(key);
     let action = syncDecision(base, key, revision, workspaceKey(PERSONAL_EMPTY_DATA));
     if (saved && !base) action = 'conflict';
     const explicit = choice && cloudConflict?.user === user && cloudConflict.revision === revision && cloudConflict.key === key;
     if (explicit) action = choice;
     if (action === 'idle' && !base.media) action = 'push';
     if (action === 'idle') {
+      lastSync = {user, revision, localRevision, change};
       cloudConflict = null;
       return cloudReport('Синхронизировано');
     }
 
+    let workspace = JSON.parse(key);
     let remote;
     let incoming;
     if (revision && (action === 'pull' || (action === 'conflict' && (!saved || base)))) {
@@ -3637,7 +3663,9 @@ async function syncWorkspace(choice) {
       }
       if (action === 'pull' || action === 'merge') {
         if (action === 'pull') workspace = remote.workspace;
-        incoming = await hydrateCopy(remote, session);
+        const sameContent = action === 'pull' && base?.media && remote.backupFormat === cloudFormat &&
+          workspaceKey(remote.workspace) === key && workspaceKey(remote.media) === workspaceKey(base.media);
+        if (!sameContent) incoming = await hydrateCopy(remote, session);
       }
     }
     if (!active()) return;
@@ -3647,9 +3675,9 @@ async function syncWorkspace(choice) {
       return cloudReport('Конфликт. Выберите версию для обоих устройств.');
     }
     cloudConflict = null;
-    cloudReport('Синхронизация…');
+    if (incoming || action !== 'pull') cloudReport('Синхронизация…');
     if (incoming) {
-      if (store.editing() || key !== workspaceKey(store.state)) return scheduleCloud(1500);
+      if ((!explicit && store.scrolling()) || store.editing() || key !== workspaceKey(store.state)) return scheduleCloud(1500);
       await store.restoreCloudBackup({...incoming, workspace}, explicit || !base);
       if (!active()) return;
       workspace = structuredClone(store.state);
@@ -3677,8 +3705,10 @@ async function syncWorkspace(choice) {
       if (!next) return scheduleCloud(100);
     }
     if (session !== cloudSession) return;
-    await idb.setMeta(cloudMeta, {user, revision:next, key:workspaceKey(workspace),
-      media:action === 'pull' && remote.backupFormat !== cloudFormat ? null : media});
+    const syncedRevision = idb.versions.get('personal');
+    const syncedMedia = action === 'pull' && remote.backupFormat !== cloudFormat ? null : media;
+    await idb.setMeta(cloudMeta, {user, revision:next, key:workspaceKey(workspace), media:syncedMedia});
+    if (active() && syncedMedia) lastSync = {user, revision:next, localRevision:syncedRevision, change};
     if (active()) cloudReport('Синхронизировано');
     else scheduleCloud();
   } catch (error) {
@@ -3696,7 +3726,8 @@ async function syncWorkspace(choice) {
 }
 function mountSupabase(root, store) {
   root.innerHTML = '<h2 class="section-title">Синхронизация · Supabase</h2>' +
-    '<p role="status" style="font-size:14px;margin:12px 0;overflow-wrap:anywhere"></p>' +
+    '<p role="status" style="font-size:14px;margin:12px 0 4px;overflow-wrap:anywhere"></p>' +
+    '<p class="cloud-detail" style="font-size:14px;margin:0 0 12px;overflow-wrap:anywhere"></p>' +
     '<form style="display:grid;gap:10px"></form>';
   const status = root.querySelector('p');
   const form = root.querySelector('form');
@@ -3709,13 +3740,21 @@ function mountSupabase(root, store) {
     status.textContent = 'Для синхронизации нужен IndexedDB';
     return;
   }
+  let formKey;
   function draw() {
     if (!root.isConnected) return;
     const personal = store.mode === 'personal';
     const button = (action, label) => '<button class="btn btn-soft" value="' + action + '">' + label + '</button>';
-    status.textContent = [cloudSession?.user.email, cloudStatus,
+    const text = cloudStatus || (cloudSession && personal ? 'Синхронизация включена' : '');
+    const detail = root.querySelector('.cloud-detail');
+    const info = [cloudSession?.user.email,
       personal ? 'После входа личные данные и изображения синхронизируются автоматически. Выход оставляет данные на устройстве.' :
         'Для синхронизации выключите тестовый режим.'].filter(Boolean).join(' · ');
+    if (status.textContent !== text) status.textContent = text;
+    if (detail.textContent !== info) detail.textContent = info;
+    const key = [personal, cloudSession?.user.id, Boolean(cloudConflict), Boolean(cloudConflict?.revision)].join('/');
+    if (formKey === key) return;
+    formKey = key;
     if (!cloudSession || history.dataset.owner !== cloudSession.user.id) history.replaceChildren();
     history.dataset.owner = cloudSession?.user.id || '';
     form.innerHTML = cloudSession ?
@@ -3782,7 +3821,11 @@ function mountSupabase(root, store) {
       }
     } catch (error) {
       cloudReport(error.message);
-    } finally { draw(); }
+    } finally {
+      form.querySelectorAll('button').forEach(button => button.disabled = false);
+      if (!cloudSession) form.reset();
+      draw();
+    }
   };
   draw();
 }
@@ -7829,7 +7872,7 @@ class FocusStudyApp {
     startCloud(store);
     this.route.subjectId =
       store.state.profile.lastSubjectId || store.getSubjects()[0]?.id || 'russian';
-    store.subscribe(() => this.render());
+    store.subscribe((_, background) => this.render(background));
     this.registerServiceWorker();
     this.render();
   }
@@ -7837,7 +7880,7 @@ class FocusStudyApp {
   updateStatus() {
     const warning = document.getElementById('save-warning');
     warning.hidden = !store.saveFailed;
-    warning.querySelector('span').textContent = store.localStatus;
+    if (store.saveFailed) warning.querySelector('span').textContent = store.localStatus;
     const strip = this.root.querySelector('.sync-strip');
     if (!strip) return;
     const toggle = document.getElementById('toggle-sync-strip');
@@ -7847,7 +7890,9 @@ class FocusStudyApp {
     this.root.classList.toggle('without-sync-strip', strip.hidden);
     const message = store.dirty || store.saveFailed ? store.localStatus : store.cloudStatus || store.localStatus;
     strip.classList.toggle('warning', /ошибк|конфликт|приостанов|офлайн|нет сети/i.test(message));
-    strip.querySelector('span').textContent = message.length > 65 ? 'Проверьте синхронизацию в настройках' : message;
+    const label = strip.querySelector('span');
+    const text = message.length > 65 ? 'Проверьте синхронизацию в настройках' : message;
+    if (!label.hidden && label.textContent !== text) label.textContent = text;
     const button = strip.querySelector('button');
     button.hidden = !this.waiting;
     button.onclick = async () => {
@@ -7859,7 +7904,8 @@ class FocusStudyApp {
     const diagnostics = document.getElementById('save-diagnostics');
     if (diagnostics) {
       const time = store.lastSavedAt ? new Date(store.lastSavedAt).toLocaleTimeString('ru-RU') : '—';
-      diagnostics.textContent = 'Последняя запись на устройстве · ' + time + ' · ' + (this.offlineStatus || 'Проверяем офлайн-режим');
+      const info = 'Последняя запись на устройстве · ' + time + ' · ' + (this.offlineStatus || 'Проверяем офлайн-режим');
+      if (diagnostics.textContent !== info) diagnostics.textContent = info;
     }
   }
 
@@ -7995,13 +8041,21 @@ class FocusStudyApp {
     const mm = String(Math.floor(this.timer.remainingSeconds / 60)).padStart(2, '0');
     const ss = String(this.timer.remainingSeconds % 60).padStart(2, '0');
     const subj = store.getSubject(this.timer.subjectId);
+    const clock = this.islandRoot.querySelector('#focus-clock');
+    if (clock) {
+      clock.textContent = mm + ':' + ss;
+      this.islandRoot.querySelector('.island-dot').classList.toggle('paused', this.timer.paused);
+      this.islandRoot.querySelector('#isl-pause').textContent = this.timer.paused ? 'Старт' : 'Пауза';
+      this.islandRoot.querySelector('#focus-subject').textContent = subj?.shortName || 'Фокус';
+      return;
+    }
 
     this.islandRoot.innerHTML = `
       <div class="focus-island-wrap">
         <div class="focus-island">
           <span class="island-dot ${this.timer.paused ? 'paused' : ''}"></span>
-          <span>${escapeHtml(subj?.shortName || 'Фокус')}</span>
-          <span class="tabular" style="font-family:var(--font-mono); font-size:13.5px;">${mm}:${ss}</span>
+          <span id="focus-subject">${escapeHtml(subj?.shortName || 'Фокус')}</span>
+          <span id="focus-clock" class="tabular" style="font-family:var(--font-mono); font-size:13.5px;">${mm}:${ss}</span>
           <button class="island-btn" id="isl-pause">${this.timer.paused ? 'Старт' : 'Пауза'}</button>
           <button class="island-btn" id="isl-stop">Стоп</button>
         </div>
@@ -8012,7 +8066,8 @@ class FocusStudyApp {
     this.islandRoot.querySelector('#isl-stop').onclick = () => this.finishFocusTimer(false);
   }
 
-  render() {
+  render(background = false) {
+    const previousY = window.scrollY;
     const mistakesCount = (store.state.mistakes || []).length;
     const navApi = {
       navigate: (t) => this.navigate(t),
@@ -8071,6 +8126,11 @@ class FocusStudyApp {
 
     this.updateStatus();
     this.renderFocusIsland();
+    if (background && viewMount.isConnected) {
+      const page = viewMount.querySelector('.page-container');
+      if (page) page.style.animation = 'none';
+      if (window.scrollY !== previousY) window.scrollTo({top:previousY, behavior:'instant'});
+    }
   }
 }
 

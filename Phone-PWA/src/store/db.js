@@ -131,6 +131,10 @@ class StudyStore {
   }
 
   bindLifecycleFlush() {
+    const pauseRefresh = () => { this.resumeRefreshAt = performance.now() + 500; };
+    for (const event of ['scroll', 'touchstart', 'touchmove', 'touchend']) {
+      window.addEventListener(event, pauseRefresh, {passive: true, capture: true});
+    }
     const flush = () => {
       if (this.saveDebounceTimer) {
         clearTimeout(this.saveDebounceTimer);
@@ -166,23 +170,28 @@ class StudyStore {
       const row = await idb.readWorkspace(mode);
       if (!row || this.mode !== mode || this.dirty || this.busy ||
           (row.revision ?? row.updatedAt) === idb.versions.get(mode)) return;
-      if (this.editing()) {
+      if (this.scrolling() || this.editing()) {
         clearTimeout(this.refreshTimer);
         this.refreshTimer = setTimeout(() => this.refreshTab(), 2000);
         return;
       }
       idb.versions.set(mode, row.revision ?? row.updatedAt);
       this.state = this.mergeWithDefaults(mode === 'personal' ? PERSONAL_EMPTY_DATA : DEMO_DATA, row.payload);
+      this.change++;
       this.lastSavedAt = row.updatedAt;
       this.report('Обновлено из другой вкладки');
-      this.notify();
+      this.notify(true);
     } catch (error) {
       this.report(error.message, true);
     }
   }
 
+  scrolling() {
+    return performance.now() < this.resumeRefreshAt;
+  }
+
   editing() {
-    return Boolean(document.querySelector('#modal-root:not(:empty), input:focus, textarea:focus, [contenteditable]:focus, #btn-finish-test'));
+    return Boolean(document.querySelector('#modal-root:not(:empty), input:focus, textarea:focus, select:focus, [contenteditable]:focus, #btn-finish-test'));
   }
 
   loadFallbackLocalStorage(mode) {
@@ -273,8 +282,8 @@ class StudyStore {
     return () => this.listeners.delete(fn);
   }
 
-  notify() {
-    for (const fn of this.listeners) fn(this.state);
+  notify(background = false) {
+    for (const fn of this.listeners) fn(this.state, background);
   }
 
   // --- Subjects Management ---
@@ -997,7 +1006,7 @@ class StudyStore {
       this.lastSavedAt = new Date().toISOString();
       this.report('Данные восстановлены');
       if (publish) this.onLocalCommit?.();
-      this.notify();
+      this.notify(!publish);
     } finally {
       this.busy = false;
       shell.inert = previous;

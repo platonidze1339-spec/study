@@ -44,8 +44,11 @@ async function fetch(url, {method, body, headers}) {
 function device(meta = {}) {
   const images = new Map();
   const store = {mode:'personal',state:structuredClone(PERSONAL_EMPTY_DATA),editing:()=>false,
+    scrolling:()=>false, reads:0, restores:0, reports:0,
+    onStatus:()=>{store.reports++;},
     getImage:async id => images.get(id), images,
     restoreCloudBackup: async copy => {
+      store.restores++;
       for (const [k,v] of Object.entries(copy.media)) images.set(k,v);
       store.state = copy.workspace;
     },
@@ -53,14 +56,15 @@ function device(meta = {}) {
   const context = {
     store, fetch, AbortSignal, Blob, crypto, structuredClone, showToast(){}, PERSONAL_EMPTY_DATA,
     mergeStudy, workspaceKey, studyChanges, referencedImages,validateStudyData,
-    idb:{current:async()=>!store.outdated,getMeta:async()=>meta.base,setMeta:async(_,x)=>{meta.base=x;}},
+    idb:{versions:new Map(),current:async()=>!store.outdated,
+      getMeta:async()=>{store.reads++;return meta.base;},setMeta:async(_,x)=>{meta.base=x;}},
     navigator:{onLine:true},window:{},document:{querySelector:()=>null,getElementById:()=>({})},
     setTimeout(){},clearTimeout(){}
   };
   return runInNewContext(source + `
     localStore = store;
     cloudSession = {user:{id:'a'},access_token:'test',expires_at:9999999999};
-    ({store, sync:runCloud, conflict:()=>!!cloudConflict, navigator,status:()=>cloudStatus})`, context);
+    ({store, sync:runCloud, versions:idb.versions, conflict:()=>!!cloudConflict, navigator,status:()=>cloudStatus})`, context);
 }
 const shared = {};
 const a = device(shared), b = device(), tab = device(shared);
@@ -159,3 +163,29 @@ assert.equal(preferences.get('focus.showSyncStrip'),'false');
 realStore.setSyncStrip(true);
 assert.equal(realStore.change,change);
 console.log('PASS: three-minute interval, unchanged revision and local status preference');
+
+const mobile = device();
+mobile.versions.set('personal','local1');
+await mobile.sync();
+const {reads, reports, restores} = mobile.store;
+assert.equal(restores,1);
+for (let i=0;i<5;i++) await mobile.sync();
+assert.equal(mobile.store.reads,reads);
+assert.equal(mobile.store.reports,reports);
+row.revision = String(++version);
+await mobile.sync();
+assert.equal(mobile.store.restores,restores);
+row.payload.workspace.profile.goal = 'remote';
+row.revision = String(++version);
+mobile.store.scrolling = () => true;
+await mobile.sync();
+assert.equal(mobile.store.restores,restores);
+mobile.store.scrolling = () => false;
+await mobile.sync();
+assert.equal(mobile.store.restores,restores+1);
+assert.equal(mobile.store.state.profile.goal,'remote');
+mobile.store.state.profile.goal='edited';
+mobile.versions.set('personal','local2');
+await mobile.sync();
+assert.equal(row.payload.workspace.profile.goal,'edited');
+console.log('PASS: idle polls, identical revisions, deferred mobile refresh and subsequent edits');

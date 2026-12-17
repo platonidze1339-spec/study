@@ -80,11 +80,15 @@ const cloudKey = 'study.session.' + projectUrl;
 const cloudMeta = 'study.base.' + projectUrl;
 let localStore, timerCloud, liveSocket, cloudBusy = false, cloudPending = false;
 let cloudStatus = '', cloudConflict = null, cloudPanel = null;
+let lastSync = null;
 
 function cloudReport(message) {
   cloudStatus = message;
-  localStore.cloudStatus = cloudSession && localStore.mode === 'personal' ? message : '';
-  localStore.onStatus?.();
+  const visible = cloudSession && localStore.mode === 'personal' ? message : '';
+  if (localStore.cloudStatus !== visible) {
+    localStore.cloudStatus = visible;
+    localStore.onStatus?.();
+  }
   cloudPanel?.();
 }
 
@@ -99,6 +103,7 @@ function scheduleCloud(delay = 800) {
 }
 
 function saveSession(data) {
+  lastSync = null;
   liveSocket?.close();
   liveSocket = null;
   cloudConflict = null;
@@ -122,6 +127,7 @@ export function startCloud(store) {
   }
   window.addEventListener('storage', e => {
     if (e.key !== cloudKey) return;
+    lastSync = null;
     liveSocket?.close();
     cloudSession = JSON.parse(e.newValue);
     cloudConflict = null;
@@ -187,6 +193,7 @@ async function syncWorkspace(choice) {
   const store = localStore;
   let session = cloudSession;
   if (!session || store.mode !== 'personal' || !navigator.onLine || store.dirty || store.busy) return;
+  if (!choice && store.scrolling()) return scheduleCloud(650);
   const change = store.change;
   const active = () => session === cloudSession && store.mode === 'personal' &&
     !store.busy && !store.dirty && store.change === change;
@@ -201,26 +208,36 @@ async function syncWorkspace(choice) {
     }
     subscribeCloud(session);
     const user = session.user.id;
-    const saved = await idb.getMeta(cloudMeta);
-    const base = saved?.user === user ? saved : null;
     const path = '/rest/v1/study_backups?user_id=eq.' + user;
     const [head] = await cloudRequest(path + '&select=revision', undefined, session);
     if (!active()) return;
+    if (!choice && store.scrolling()) return scheduleCloud(650);
+    const revision = head?.revision;
+    const localRevision = idb.versions.get('personal');
+    // Realtime echoes and polling usually return the same pair of revisions.
+    if (revision && localRevision && lastSync?.user === user &&
+        lastSync.revision === revision && lastSync.localRevision === localRevision &&
+        lastSync.change === change && !cloudConflict) {
+      if (cloudStatus !== 'Синхронизировано') cloudReport('Синхронизировано');
+      return;
+    }
+    const saved = await idb.getMeta(cloudMeta);
+    const base = saved?.user === user ? saved : null;
     if (!await idb.current('personal')) return store.refreshTab();
     if (!active()) return;
-    const revision = head?.revision;
     const key = workspaceKey(store.state);
-    let workspace = JSON.parse(key);
     let action = syncDecision(base, key, revision, workspaceKey(PERSONAL_EMPTY_DATA));
     if (saved && !base) action = 'conflict';
     const explicit = choice && cloudConflict?.user === user && cloudConflict.revision === revision && cloudConflict.key === key;
     if (explicit) action = choice;
     if (action === 'idle' && !base.media) action = 'push';
     if (action === 'idle') {
+      lastSync = {user, revision, localRevision, change};
       cloudConflict = null;
       return cloudReport('Синхронизировано');
     }
 
+    let workspace = JSON.parse(key);
     let remote;
     let incoming;
     if (revision && (action === 'pull' || (action === 'conflict' && (!saved || base)))) {
@@ -244,7 +261,9 @@ async function syncWorkspace(choice) {
       }
       if (action === 'pull' || action === 'merge') {
         if (action === 'pull') workspace = remote.workspace;
-        incoming = await hydrateCopy(remote, session);
+        const sameContent = action === 'pull' && base?.media && remote.backupFormat === cloudFormat &&
+          workspaceKey(remote.workspace) === key && workspaceKey(remote.media) === workspaceKey(base.media);
+        if (!sameContent) incoming = await hydrateCopy(remote, session);
       }
     }
     if (!active()) return;
@@ -254,9 +273,9 @@ async function syncWorkspace(choice) {
       return cloudReport('Конфликт. Выберите версию для обоих устройств.');
     }
     cloudConflict = null;
-    cloudReport('Синхронизация…');
+    if (incoming || action !== 'pull') cloudReport('Синхронизация…');
     if (incoming) {
-      if (store.editing() || key !== workspaceKey(store.state)) return scheduleCloud(1500);
+      if ((!explicit && store.scrolling()) || store.editing() || key !== workspaceKey(store.state)) return scheduleCloud(1500);
       await store.restoreCloudBackup({...incoming, workspace}, explicit || !base);
       if (!active()) return;
       workspace = structuredClone(store.state);
@@ -284,8 +303,10 @@ async function syncWorkspace(choice) {
       if (!next) return scheduleCloud(100);
     }
     if (session !== cloudSession) return;
-    await idb.setMeta(cloudMeta, {user, revision:next, key:workspaceKey(workspace),
-      media:action === 'pull' && remote.backupFormat !== cloudFormat ? null : media});
+    const syncedRevision = idb.versions.get('personal');
+    const syncedMedia = action === 'pull' && remote.backupFormat !== cloudFormat ? null : media;
+    await idb.setMeta(cloudMeta, {user, revision:next, key:workspaceKey(workspace), media:syncedMedia});
+    if (active() && syncedMedia) lastSync = {user, revision:next, localRevision:syncedRevision, change};
     if (active()) cloudReport('Синхронизировано');
     else scheduleCloud();
   } catch (error) {
@@ -304,7 +325,8 @@ async function syncWorkspace(choice) {
 
 export function mountSupabase(root, store) {
   root.innerHTML = '<h2 class="section-title">Синхронизация · Supabase</h2>' +
-    '<p role="status" style="font-size:14px;margin:12px 0;overflow-wrap:anywhere"></p>' +
+    '<p role="status" style="font-size:14px;margin:12px 0 4px;overflow-wrap:anywhere"></p>' +
+    '<p class="cloud-detail" style="font-size:14px;margin:0 0 12px;overflow-wrap:anywhere"></p>' +
     '<form style="display:grid;gap:10px"></form>';
   const status = root.querySelector('p');
   const form = root.querySelector('form');
@@ -317,13 +339,21 @@ export function mountSupabase(root, store) {
     status.textContent = 'Для синхронизации нужен IndexedDB';
     return;
   }
+  let formKey;
   function draw() {
     if (!root.isConnected) return;
     const personal = store.mode === 'personal';
     const button = (action, label) => '<button class="btn btn-soft" value="' + action + '">' + label + '</button>';
-    status.textContent = [cloudSession?.user.email, cloudStatus,
+    const text = cloudStatus || (cloudSession && personal ? 'Синхронизация включена' : '');
+    const detail = root.querySelector('.cloud-detail');
+    const info = [cloudSession?.user.email,
       personal ? 'После входа личные данные и изображения синхронизируются автоматически. Выход оставляет данные на устройстве.' :
         'Для синхронизации выключите тестовый режим.'].filter(Boolean).join(' · ');
+    if (status.textContent !== text) status.textContent = text;
+    if (detail.textContent !== info) detail.textContent = info;
+    const key = [personal, cloudSession?.user.id, Boolean(cloudConflict), Boolean(cloudConflict?.revision)].join('/');
+    if (formKey === key) return;
+    formKey = key;
     if (!cloudSession || history.dataset.owner !== cloudSession.user.id) history.replaceChildren();
     history.dataset.owner = cloudSession?.user.id || '';
     form.innerHTML = cloudSession ?
@@ -390,7 +420,11 @@ export function mountSupabase(root, store) {
       }
     } catch (error) {
       cloudReport(error.message);
-    } finally { draw(); }
+    } finally {
+      form.querySelectorAll('button').forEach(button => button.disabled = false);
+      if (!cloudSession) form.reset();
+      draw();
+    }
   };
   draw();
 }
