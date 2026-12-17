@@ -1,58 +1,47 @@
-const CACHE_NAME = 'focus-study-pwa-v7';
-const CORE_ASSETS = [
-  './',
-  './index.html',
-  './manifest.webmanifest',
-  './assets/icons/icon.svg',
-  './styles/tokens.css',
-  './styles/layout.css',
-  './styles/components.css',
-  './src/app.js',
-  './src/utils/helpers.js',
-  './src/utils/aiJsonParser.js',
-  './src/utils/math.js',
-  './src/utils/egeScale.js',
-  './src/store/idb.js',
-  './src/store/seed.js',
-  './src/store/db.js',
-  './src/store/supabase.js',
-  './src/views/home.js',
-  './src/views/subject.js',
-  './src/views/editor.js',
-  './src/views/tests.js',
-  './src/views/mocks.js',
-  './src/views/schedule.js',
-  './src/views/settings.js',
-  './content/tests/manifest.js'
-];
+// The build replaces this block with a content hash and the complete asset list.
+// assets:start
+const VERSION = '73D4AB0DFE53610F34CF';
+const CORE_ASSETS = ["./assets/icons/icon.svg","./content/tests/AI_TEST_TEMPLATE.md","./content/tests/history/hist-kiev-01.test.js","./content/tests/history/hist-slavs-01.test.js","./content/tests/manifest.js","./content/tests/math/math-trig-01.test.js","./content/tests/russian/rus-accent-01.test.js","./content/tests/russian/rus-roots-01.test.js","./content/tests/social/soc-econ-01.test.js","./index.html","./manifest.webmanifest","./src/app.js","./src/store/db.js","./src/store/idb.js","./src/store/merge.js","./src/store/seed.js","./src/store/supabase.js","./src/utils/aiJsonParser.js","./src/utils/egeScale.js","./src/utils/helpers.js","./src/utils/math.js","./src/views/editor.js","./src/views/home.js","./src/views/mocks.js","./src/views/schedule.js","./src/views/settings.js","./src/views/subject.js","./src/views/tests.js","./styles/components.css","./styles/layout.css","./styles/tokens.css"];
+// assets:end
+const PREFIX = 'focus-study:' + self.registration.scope + ':';
+const CACHE_NAME = PREFIX + VERSION;
+const entry = new URL('./index.html', self.registration.scope).href;
+const urls = new Set(CORE_ASSETS.map(path => new URL(path, self.registration.scope).href));
 
-self.addEventListener('install', (event) => {
-  event.waitUntil(
-    caches.open(CACHE_NAME).then((cache) => cache.addAll(CORE_ASSETS)).catch(() => {})
-  );
-  self.skipWaiting();
+self.addEventListener('install', event => {
+  event.waitUntil((async () => {
+    const cache = await caches.open(CACHE_NAME);
+    await cache.addAll([...urls].map(url => new Request(url, {cache:'reload'})));
+  })());
 });
 
-self.addEventListener('activate', (event) => {
-  event.waitUntil(
-    caches.keys().then((keys) =>
-      Promise.all(keys.filter((k) => k !== CACHE_NAME).map((k) => caches.delete(k)))
-    )
-  );
-  self.clients.claim();
+self.addEventListener('message', event => {
+  if (event.data === 'activate') event.waitUntil(self.skipWaiting());
 });
 
-self.addEventListener('fetch', (event) => {
-  if (event.request.method !== 'GET' || new URL(event.request.url).origin !== self.location.origin ||
-      event.request.headers.has('authorization')) return;
-  event.respondWith(
-    fetch(event.request)
-      .then((response) => {
-        const clone = response.clone();
-        caches.open(CACHE_NAME).then((cache) => cache.put(event.request, clone));
-        return response;
-      })
-      .catch(() => caches.match(event.request).then((cached) => cached || caches.match('./index.html')))
-  );
+self.addEventListener('activate', event => {
+  event.waitUntil((async () => {
+    for (const key of await caches.keys()) {
+      if (key.startsWith(PREFIX) && key !== CACHE_NAME) await caches.delete(key);
+    }
+    await self.clients.claim();
+  })());
 });
 
+self.addEventListener('fetch', event => {
+  const request = event.request;
+  if (request.method !== 'GET' || request.headers.has('authorization')) return;
+  const url = new URL(request.url);
+  if (!url.href.startsWith(self.registration.scope)) return;
+  url.search = '';
+  const key = url.href === self.registration.scope ? entry : url.href;
+  if (!urls.has(key)) return;
+  event.respondWith((async () => {
+    const cache = await caches.open(CACHE_NAME);
+    const cached = await cache.match(key);
+    if (cached) return cached;
+    const response = await fetch(request);
+    if (response.ok) await cache.put(key, response.clone());
+    return response;
+  })());
+});

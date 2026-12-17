@@ -657,13 +657,13 @@ function renderFormulaBlockHtml(b, isEditing) {
 }
 
 function renderImageBlockHtml(b) {
-  const src = store.getMediaDataUrl(b.mediaId) || b.src || '';
+  const src = b.mediaId || b.src || '';
   return `
     <figure class="note-block image-card" data-btype="image" style="margin:0;">
       <div style="position:relative;">
         ${
           src
-            ? `<img src="${src}" alt="Иллюстрация конспекта" class="note-image" />`
+            ? `<img ${b.mediaId ? `data-media="${escapeHtml(b.mediaId)}"` : `src="${escapeHtml(src)}"`} alt="Иллюстрация конспекта" class="note-image" />`
             : `<div style="padding:24px; text-align:center; color:var(--text-tertiary);">Изображение не найдено в кэше</div>`
         }
         <button type="button" class="icon-btn" style="position:absolute; top:10px; right:10px; width:30px; height:30px; background:rgba(29,29,31,0.75); color:#fff;"

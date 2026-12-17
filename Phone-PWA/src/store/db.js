@@ -1,5 +1,5 @@
 import { DEMO_DATA, PERSONAL_EMPTY_DATA } from './seed.js';
-import { idb, compressImageFileToDataUrl } from './idb.js';
+import { idb, compressImageFileToDataUrl, referencedImages, imageBlob, imageDataUrl } from './idb.js';
 import { uid } from '../utils/helpers.js';
 import {
   computeNextReviewIso,
@@ -17,7 +17,9 @@ class StudyStore {
     this.listeners = new Set();
     this.mode = 'demo'; // 'demo' (Тестовый режим) | 'personal' (Полноценный личный режим)
     this.state = structuredClone(DEMO_DATA);
-    this.mediaCache = new Map();
+    this.dirty = false;
+    this.change = 0;
+    this.busy = false;
     this.ready = false;
     this.saveDebounceTimer = null;
     this.editsSinceSnapshot = 0;
@@ -26,17 +28,16 @@ class StudyStore {
   }
 
   async init() {
+    if (navigator.locks) return navigator.locks.request('focus-workspace-init', () => this.load());
+    return this.load();
+  }
+
+  async load() {
     this.requestPersistentStorage();
     this.bindLifecycleFlush();
 
     try {
       await idb.open();
-
-      // Подгружаем кэш изображений для мгновенного синхронного рендера в конспектах и тестах
-      const mediaMap = await idb.getAllMediaMap();
-      for (const [id, dataUrl] of Object.entries(mediaMap)) {
-        this.mediaCache.set(id, dataUrl);
-      }
 
       const savedMode = await idb.getMeta('activeMode');
       this.mode = savedMode === 'personal' ? 'personal' : 'demo';
@@ -70,13 +71,18 @@ class StudyStore {
       }
 
       this.state = this.mode === 'personal' ? personalWorkspace : demoWorkspace;
-      this.lastSavedAt = new Date().toISOString();
+      this.lastSavedAt = idb.savedTimes.get(this.mode);
     } catch (err) {
       console.warn('[Store] IndexedDB недоступна, активирован резервный контур:', err);
       this.idbFallbackActive = true;
       this.state = this.loadFallbackLocalStorage( this.mode );
     }
 
+    this.report(this.idbFallbackActive ? 'Резервное хранилище · только текст' : 'На устройстве');
+    if (!this.idbFallbackActive) {
+      this.watchImages();
+      idb.pruneMedia().catch(error => console.warn(error));
+    }
     this.ready = true;
     this.notify();
   }
@@ -100,18 +106,64 @@ class StudyStore {
     }
   }
 
+  report(message, failed = false) {
+    this.localStatus = message;
+    this.saveFailed = failed;
+    this.onStatus?.();
+  }
+
   bindLifecycleFlush() {
-    const emergencyFlush = () => {
+    const flush = () => {
       if (this.saveDebounceTimer) {
         clearTimeout(this.saveDebounceTimer);
         this.saveDebounceTimer = null;
         this.commitToIndexedDb();
       }
     };
-    window.addEventListener('visibilitychange', () => {
-      if (document.visibilityState === 'hidden') emergencyFlush();
+    document.addEventListener('visibilitychange', () => {
+      if (document.hidden) flush();
+      else this.refreshTab();
     });
-    window.addEventListener('pagehide', emergencyFlush);
+    window.addEventListener('pagehide', flush);
+    window.addEventListener('beforeunload', e => {
+      if (this.dirty) {
+        flush();
+        e.preventDefault();
+        e.returnValue = true;
+      }
+    });
+    if (window.BroadcastChannel) {
+      this.channel = new BroadcastChannel('focus-workspace-v2');
+      this.channel.onmessage = ({data}) => {
+        if (data === this.mode) this.refreshTab();
+      };
+    }
+  }
+
+  async refreshTab() {
+    if (!this.ready || this.idbFallbackActive || this.busy || this.dirty) return;
+    const mode = this.mode;
+    try {
+      const row = await idb.readWorkspace(mode);
+      if (!row || this.mode !== mode || this.dirty || this.busy ||
+          (row.revision ?? row.updatedAt) === idb.versions.get(mode)) return;
+      if (this.editing()) {
+        clearTimeout(this.refreshTimer);
+        this.refreshTimer = setTimeout(() => this.refreshTab(), 2000);
+        return;
+      }
+      idb.versions.set(mode, row.revision ?? row.updatedAt);
+      this.state = this.mergeWithDefaults(mode === 'personal' ? PERSONAL_EMPTY_DATA : DEMO_DATA, row.payload);
+      this.lastSavedAt = row.updatedAt;
+      this.report('Обновлено из другой вкладки');
+      this.notify();
+    } catch (error) {
+      this.report(error.message, true);
+    }
+  }
+
+  editing() {
+    return Boolean(document.querySelector('#modal-root:not(:empty), input:focus, textarea:focus, [contenteditable]:focus, #btn-finish-test'));
   }
 
   loadFallbackLocalStorage(mode) {
@@ -125,6 +177,9 @@ class StudyStore {
   }
 
   save(silent = false, immediate = false) {
+    this.change++;
+    this.dirty = true;
+    this.report('Сохранение…');
     if (this.saveDebounceTimer) {
       clearTimeout(this.saveDebounceTimer);
       this.saveDebounceTimer = null;
@@ -142,56 +197,62 @@ class StudyStore {
     if (!silent) this.notify();
   }
 
-  async commitToIndexedDb() {
-    this.lastSavedAt = new Date().toISOString();
-    if (this.idbFallbackActive) {
-      try {
-        localStorage.setItem(`${LEGACY_LS_KEY}_${this.mode}`, JSON.stringify(this.state));
-      } catch {}
-      return;
-    }
-
+  async commitToIndexedDb(attempt = 0) {
+    clearTimeout(this.saveDebounceTimer);
+    this.saveDebounceTimer = null;
+    const mode = this.mode;
+    const change = this.change;
     try {
-      await idb.saveWorkspace(this.mode, this.state);
-      this.onLocalCommit?.();
-      this.editsSinceSnapshot += 1;
-      if (this.editsSinceSnapshot >= 20) {
-        this.editsSinceSnapshot = 0;
-        await idb.createSnapshot(this.mode, this.state, 'Автоматическая контрольная точка');
+      if (this.idbFallbackActive) {
+        localStorage.setItem(`${LEGACY_LS_KEY}_${mode}`, JSON.stringify(this.state));
+      } else {
+        await idb.saveWorkspace(mode, this.state);
+        this.channel?.postMessage(mode);
       }
-    } catch (e) {
-      console.error('Ошибка записи в IndexedDB:', e);
+    } catch (error) {
+      if (this.change !== change || mode !== this.mode) return false;
+      this.dirty = true;
+      this.report('Не сохранено. ' + error.message, true);
+      if (attempt < 2 && error.name !== 'VersionError') {
+        this.saveDebounceTimer = setTimeout(() => this.commitToIndexedDb(attempt + 1), 1200 * (attempt + 1));
+      }
+      return false;
     }
+    if (change !== this.change || mode !== this.mode) return false;
+    this.dirty = false;
+    this.lastSavedAt = new Date().toISOString();
+    this.report(this.idbFallbackActive ? 'Резервное хранилище · только текст' : 'Сохранено на устройстве');
+    this.onLocalCommit?.();
+    if (!this.idbFallbackActive && ++this.editsSinceSnapshot >= 20) {
+      this.editsSinceSnapshot = 0;
+      idb.createSnapshot(mode, this.state, 'Автоматическая контрольная точка')
+        .catch(error => this.report('Ошибка снимка. ' + error.message, true));
+    }
+    return true;
   }
 
-  // Переключение: Тестовый режим (demo) <-> Полноценный личный режим (personal)
-  async setAppMode(nextMode) {
-    const target = nextMode === 'personal' ? 'personal' : 'demo';
-    if (target === this.mode) return;
-
-    // Гарантированно сохраняем текущий воркспейс перед переключением
-    if (this.saveDebounceTimer) {
-      clearTimeout(this.saveDebounceTimer);
-      this.saveDebounceTimer = null;
-    }
-    await this.commitToIndexedDb();
-
-    this.mode = target;
-    if (!this.idbFallbackActive) {
-      await idb.setMeta('activeMode', target);
-      let loaded = await idb.getWorkspace(target);
-      if (!loaded) {
-        loaded = structuredClone(target === 'personal' ? PERSONAL_EMPTY_DATA : DEMO_DATA);
-        await idb.saveWorkspace(target, loaded);
-      }
-      this.state = loaded;
-    } else {
-      this.state = this.loadFallbackLocalStorage(target);
-    }
-
-    this.editsSinceSnapshot = 0;
-    this.onLocalCommit?.();
-    this.notify();
+  async setAppMode(target) {
+    if (this.busy || !['demo','personal'].includes(target)) return false;
+    if (target === this.mode) return true;
+    this.busy = true;
+    try {
+      if (this.dirty && !await this.commitToIndexedDb()) return false;
+      const loaded = this.idbFallbackActive ? this.loadFallbackLocalStorage(target) : await idb.getWorkspace(target);
+      if (!loaded) throw new Error('Не удалось загрузить данные');
+      if (!this.idbFallbackActive) await idb.setMeta('activeMode', target);
+      if (this.dirty) return false;
+      this.mode = target;
+      this.change++;
+      this.lastSavedAt = idb.savedTimes.get(target);
+      this.state = this.mergeWithDefaults(target === 'personal' ? PERSONAL_EMPTY_DATA : DEMO_DATA, loaded);
+      this.editsSinceSnapshot = 0;
+      this.onLocalCommit?.();
+      this.notify();
+      return true;
+    } catch (error) {
+      this.report(error.message, true);
+      return false;
+    } finally { this.busy = false; }
   }
 
   subscribe(fn) {
@@ -523,17 +584,47 @@ class StudyStore {
   }
 
   async saveImageFromFile(file) {
+    if (this.idbFallbackActive) throw new Error('Для фотографий требуется IndexedDB');
     const compressed = await compressImageFileToDataUrl(file);
     const mediaId = uid('img');
-    this.mediaCache.set(mediaId, compressed.dataUrl);
-    if (!this.idbFallbackActive) {
-      await idb.saveMedia({ id: mediaId, ...compressed });
-    }
+    await idb.saveMedia(mediaId, imageBlob(compressed.dataUrl));
     return mediaId;
   }
 
-  getMediaDataUrl(mediaId) {
-    return this.mediaCache.get(mediaId) || '';
+  async getImage(id) {
+    const item = await idb.getMedia(id);
+    return item?.blob || (item?.dataUrl ? imageBlob(item.dataUrl) : null);
+  }
+
+  watchImages() {
+    const load = async img => {
+      try {
+        const blob = await this.getImage(img.dataset.media);
+        if (!img.isConnected || !blob) return;
+        const url = URL.createObjectURL(blob);
+        img.onload = img.onerror = () => URL.revokeObjectURL(url);
+        img.src = url;
+      } catch { img.alt = 'Ошибка загрузки изображения'; }
+    };
+    const observer = new IntersectionObserver(entries => {
+      for (const {target, isIntersecting} of entries) {
+        if (isIntersecting) {
+          observer.unobserve(target);
+          load(target);
+        }
+      }
+    }, {rootMargin:'300px'});
+    const track = (node, add) => {
+      if (node.nodeType !== 1) return;
+      const images = node.matches('img[data-media]') ? [node] : node.querySelectorAll('img[data-media]');
+      for (const img of images) add ? observer.observe(img) : observer.unobserve(img);
+    };
+    new MutationObserver(records => {
+      for (const record of records) {
+        record.removedNodes.forEach(n => track(n, false));
+        record.addedNodes.forEach(n => track(n, true));
+      }
+    }).observe(document.body, {subtree:true, childList:true});
   }
 
   // --- Topic-Scoped Tests ---
@@ -779,8 +870,7 @@ class StudyStore {
 
   // --- Snapshots & Reliable Backup ---
   async createManualSnapshot(reason = 'Ручная точка сохранения') {
-    if (this.idbFallbackActive) return null;
-    await this.commitToIndexedDb();
+    if (this.idbFallbackActive || (this.dirty && !await this.commitToIndexedDb())) throw new Error('Снимок недоступен');
     return idb.createSnapshot(this.mode, this.state, reason);
   }
 
@@ -791,84 +881,115 @@ class StudyStore {
 
   async restoreSnapshot(snapshotId) {
     if (this.idbFallbackActive) return false;
+    const mode = this.mode;
     const snapPayload = await idb.getSnapshotPayload(snapshotId);
+    if (this.mode !== mode || !snapshotId.startsWith('snap_' + mode + '_')) throw new Error('Режим изменился');
     if (!snapPayload) throw new Error('Снапшот не найден');
 
-    await idb.createSnapshot(this.mode, this.state, 'Авто-копия перед откатом снапшота');
-    this.state = snapPayload;
-    await idb.saveWorkspace(this.mode, this.state);
-    this.onLocalCommit?.();
-    this.notify();
+    await this.replaceWorkspace({workspace:snapPayload}, 'Перед откатом снимка');
     return true;
   }
 
   async getDiagnostics() {
     if (this.idbFallbackActive) {
-      return { engine: 'LocalStorage Fallback', persisted: false, usageMB: '0.05', quotaMB: 5 };
+      return { engine: 'LocalStorage Fallback', persisted: false, usageMB: (new Blob([JSON.stringify(this.state)]).size / 1048576).toFixed(2), quotaMB: null };
     }
     return idb.getStorageDiagnostics();
   }
 
   async exportFullBackupJson() {
-    await this.commitToIndexedDb();
-    const media = Object.fromEntries(this.mediaCache.entries());
-    return JSON.stringify(
-      {
-        backupFormat: 'focus-study-idb-v2',
-        exportedAt: new Date().toISOString(),
-        mode: this.mode,
-        workspace: this.state,
-        media
-      },
-      null,
-      2
-    );
+    const workspace = structuredClone(this.state);
+    const mode = this.mode;
+    const media = Object.create(null);
+    const missing = [];
+    for (const id of referencedImages(workspace)) {
+      const blob = await this.getImage(id).catch(() => null);
+      if (blob) media[id] = await imageDataUrl(blob);
+      else missing.push(id);
+    }
+    if (missing.length) this.report('Часть изображений недоступна. Экспортирован текст.', true);
+    return JSON.stringify({backupFormat:'focus-study-idb-v2', exportedAt:new Date().toISOString(),
+      mode, workspace, media, missing}, null, 2);
+  }
+
+  async downloadBackup() {
+    const data = await this.exportFullBackupJson();
+    const url = URL.createObjectURL(new Blob([data], {type:'application/json'}));
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = 'focus-' + this.mode + '-' + Date.now() + '.json';
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(url), 30000);
   }
 
   async restoreCloudBackup(copy) {
-    if (this.mode !== 'personal' || this.idbFallbackActive) throw new Error('Личный режим недоступен');
-    const next = this.mergeWithDefaults(PERSONAL_EMPTY_DATA, copy.workspace);
-    await idb.createSnapshot('personal', this.state, 'Перед восстановлением из Supabase');
-    await idb.saveWorkspace('personal', next, copy.media);
-    for (const [id, url] of Object.entries(copy.media)) this.mediaCache.set(id, url);
-    if (this.mode === 'personal') this.state = next;
-    this.notify();
+    if (this.mode !== 'personal') throw new Error('Включите личный режим');
+    await this.replaceWorkspace(copy, 'Перед восстановлением из Supabase', false);
+  }
+
+  async replaceWorkspace(copy, reason, publish = true) {
+    if (this.idbFallbackActive || this.busy) throw new Error('Хранилище занято или недоступно');
+    this.busy = true;
+    const shell = document.getElementById('app');
+    const previous = shell.inert;
+    shell.inert = true;
+    try {
+      if (this.dirty && !await this.commitToIndexedDb()) throw new Error('Сначала сохраните изменения');
+      const mode = this.mode;
+      validateStudyData(copy.workspace);
+      const next = this.mergeWithDefaults(mode === 'personal' ? PERSONAL_EMPTY_DATA : DEMO_DATA, copy.workspace);
+      const media = Object.create(null);
+      for (const id of referencedImages(next)) {
+        const incoming = copy.media?.[id];
+        const existing = await this.getImage(id);
+        if (!incoming && !existing) throw new Error('Нет изображения ' + id);
+        if (incoming) {
+          const blob = incoming instanceof Blob ? incoming : imageBlob(incoming);
+          if (existing && await imageDataUrl(existing) !== await imageDataUrl(blob)) {
+            throw new Error('Разные изображения с одним идентификатором. Восстановление отменено.');
+          }
+          if (!existing) media[id] = blob;
+        }
+      }
+      await idb.createSnapshot(mode, this.state, reason);
+      if (this.dirty) throw new Error('Данные изменились во время восстановления');
+      await idb.saveWorkspace(mode, next, media);
+      this.state = next;
+      if (publish) this.change++;
+      this.channel?.postMessage(mode);
+      this.lastSavedAt = new Date().toISOString();
+      this.report('Данные восстановлены');
+      if (publish) this.onLocalCommit?.();
+      this.notify();
+    } finally {
+      this.busy = false;
+      shell.inert = previous;
+    }
   }
 
   async importFullBackupJson(rawJson) {
     const parsed = JSON.parse(rawJson);
-    const ws = parsed.workspace || parsed;
-    if (!ws || !Array.isArray(ws.subjects)) {
-      throw new Error('Некорректный формат файла резервной копии');
-    }
-
-    if (!this.idbFallbackActive) {
-      await idb.createSnapshot(this.mode, this.state, 'Перед импортом JSON-бэкапа');
-      if (parsed.media && typeof parsed.media === 'object') {
-        await idb.restoreMediaMap(parsed.media);
-        for (const [k, v] of Object.entries(parsed.media)) {
-          this.mediaCache.set(k, v);
-        }
-      }
-    }
-
-    this.state = this.mergeWithDefaults(
-      this.mode === 'personal' ? PERSONAL_EMPTY_DATA : DEMO_DATA,
-      ws
-    );
-    await this.commitToIndexedDb();
-    this.notify();
+    const workspace = parsed?.workspace || parsed;
+    if (parsed?.mode && parsed.mode !== this.mode) throw new Error('Выберите режим, из которого сделана копия');
+    validateStudyData(workspace);
+    await this.replaceWorkspace({workspace, media:parsed.media}, 'Перед импортом JSON');
   }
 
   async resetCurrentWorkspace() {
-    if (!this.idbFallbackActive) {
-      await idb.createSnapshot(this.mode, this.state, 'Перед сбросом текущего режима');
-    }
-    this.state = structuredClone(this.mode === 'personal' ? PERSONAL_EMPTY_DATA : DEMO_DATA);
-    await this.commitToIndexedDb();
-    this.notify();
+    const workspace = this.mode === 'personal' ? PERSONAL_EMPTY_DATA : DEMO_DATA;
+    await this.replaceWorkspace({workspace:structuredClone(workspace)}, 'Перед сбросом режима');
   }
 }
 
-export const store = new StudyStore();
+export function validateStudyData(ws) {
+  const valid = Array.isArray(ws?.subjects) && ws.subjects.every(s => s?.id && Array.isArray(s.topics)) &&
+    ['mockExams','customTests','testAttempts','mistakes','focusSessions'].every(k => !(k in ws) || Array.isArray(ws[k])) &&
+    ['profile','notesByTopic','flashcardsByTopic','schedule'].every(k => !(k in ws) ||
+      (ws[k] && typeof ws[k] === 'object' && !Array.isArray(ws[k]))) &&
+    Object.values(ws.notesByTopic || {}).every(note => Array.isArray(note?.blocks)) &&
+    Object.values(ws.flashcardsByTopic || {}).every(Array.isArray) &&
+    Object.values(ws.schedule || {}).every(Array.isArray);
+  if (!valid) throw new Error('Повреждённая или несовместимая копия');
+}
 
+export const store = new StudyStore();

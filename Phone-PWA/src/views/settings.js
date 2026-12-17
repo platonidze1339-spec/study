@@ -58,7 +58,7 @@ export function renderSettingsView(container) {
             <div>
               <div style="font-weight:650; font-size:15px;" id="idb-engine-label">Проверка IndexedDB...</div>
               <div style="font-size:12.5px; color:var(--text-secondary);" id="idb-usage-label">
-                Очередь атомарных транзакций + медиа-кэш (${store.mediaCache.size} изобр.)
+                Проверяем доступное место…
               </div>
             </div>
           </div>
@@ -67,6 +67,7 @@ export function renderSettingsView(container) {
           </span>
         </div>
 
+        <div id="save-diagnostics" style="font-size:13px;margin-top:12px;color:var(--text-secondary)"></div>
         <div id="snapshots-list-mount" style="margin-top:12px; font-size:13.5px; color:var(--text-secondary);">
           Загрузка контрольных точек восстановления...
         </div>
@@ -153,7 +154,10 @@ export function renderSettingsView(container) {
 
   container.querySelector('#toggle-demo-mode').addEventListener('change', async (e) => {
     const nextMode = e.target.checked ? 'demo' : 'personal';
-    await store.setAppMode(nextMode);
+    if (!await store.setAppMode(nextMode)) {
+      e.target.checked = store.mode === 'demo';
+      return showToast(store.localStatus);
+    }
     showToast(
       nextMode === 'personal'
         ? 'Включён полноценный личный режим'
@@ -162,7 +166,8 @@ export function renderSettingsView(container) {
   });
 
   container.querySelector('#btn-create-snap').onclick = async () => {
-    await store.createManualSnapshot('Ручной снапшот из настроек');
+    try { await store.createManualSnapshot('Ручной снимок'); }
+    catch (error) { return showToast(error.message); }
     showToast('Точка восстановления сохранена в IndexedDB');
     loadDiagnosticsAndSnapshots(container);
   };
@@ -191,15 +196,8 @@ export function renderSettingsView(container) {
   };
 
   container.querySelector('#btn-export-json').onclick = async () => {
-    const data = await store.exportFullBackupJson();
-    const blob = new Blob([data], { type: 'application/json' });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = `focus-${store.mode}-backup-${new Date().toISOString().slice(0, 10)}.json`;
-    a.click();
-    URL.revokeObjectURL(url);
-    showToast('Полный бэкап (с медиа) сохранён');
+    try { await store.downloadBackup(); }
+    catch (error) { showToast(error.message); }
   };
 
   container.querySelector('#inp-import-json').addEventListener('change', (e) => {
@@ -207,6 +205,8 @@ export function renderSettingsView(container) {
     if (!file) return;
     const reader = new FileReader();
     reader.onload = async () => {
+      if (!container.contains(e.target) || !e.target.isConnected) return;
+      if (!confirm('Заменить текущие данные выбранной копией? Перед импортом будет создан снимок.')) return;
       try {
         await store.importFullBackupJson(String(reader.result));
         showToast('Данные и изображения восстановлены в IndexedDB');
@@ -218,7 +218,9 @@ export function renderSettingsView(container) {
   });
 
   container.querySelector('#btn-reset-mode').onclick = async () => {
-    await store.resetCurrentWorkspace();
+    if (!confirm('Сбросить текущий режим? Личные изменения синхронизируются с другими устройствами.')) return;
+    try { await store.resetCurrentWorkspace(); }
+    catch (error) { return showToast(error.message); }
     showToast(
       store.mode === 'demo'
         ? 'Демо-режим сброшен (перед сбросом создан авто-снапшот)'
@@ -235,7 +237,7 @@ async function loadDiagnosticsAndSnapshots(container) {
   if (!engEl || !snapMount) return;
 
   engEl.textContent = `${diag.engine} · ${diag.persisted ? 'Защищённое хранилище' : 'Локальная база активна'}`;
-  useEl.textContent = `Занято: ${diag.usageMB} МБ${diag.quotaMB ? ` из ~${diag.quotaMB} МБ` : ''} · Медиа в кэше: ${store.mediaCache.size}`;
+  useEl.textContent = `Занято: ${diag.usageMB} МБ${diag.quotaMB ? ` из ~${diag.quotaMB} МБ` : ''} · До 15 снимков`;
 
   const snaps = await store.listSnapshots();
   if (!snaps.length) {
@@ -249,7 +251,7 @@ async function loadDiagnosticsAndSnapshots(container) {
     </div>
     <div style="display:flex; flex-direction:column; gap:7px;">
       ${snaps
-        .slice(0, 4)
+        .slice(0, 15)
         .map((sn) => {
           const dt = new Date(sn.createdAt).toLocaleString('ru-RU', {
             day: '2-digit',
@@ -276,6 +278,7 @@ async function loadDiagnosticsAndSnapshots(container) {
   snapMount.querySelectorAll('[data-restore-snap]').forEach((btn) => {
     btn.onclick = async () => {
       try {
+        if (!confirm('Заменить текущие данные этим снимком?')) return;
         await store.restoreSnapshot(btn.getAttribute('data-restore-snap'));
         showToast('Состояние успешно восстановлено из снапшота');
       } catch (err) {

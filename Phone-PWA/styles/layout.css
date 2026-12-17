@@ -439,3 +439,30 @@
   animation: fadeSlideIn 0.22s var(--ease-ios);
   white-space: nowrap;
 }
+
+.app-shell { padding-bottom: calc(var(--tabbar-height) + var(--safe-bottom) + 52px); }
+.sync-strip {
+  min-height: 24px;
+  padding: 3px 12px;
+  font-size: 12px;
+  text-align: center;
+  color: var(--text-secondary);
+  overflow-wrap: anywhere;
+}
+.sync-strip button { color: var(--ios-blue); font-weight: 600; margin-left: 8px; }
+.sync-strip.warning { color: var(--ios-amber); }
+#save-warning:not([hidden]) {
+  position: fixed;
+  inset: calc(var(--safe-top) + 8px) 12px auto;
+  margin: auto;
+  max-width: 540px;
+  padding: 14px;
+  background: var(--bg-card);
+  color: var(--text-primary);
+  border: 1px solid var(--ios-amber);
+  box-shadow: var(--shadow-card);
+  border-radius: 14px;
+  z-index: 300;
+  font-size: 14px;
+}
+#save-warning span { display:block; margin-bottom:10px; }

@@ -1,4 +1,6 @@
-import { idb } from './idb.js';
+import { workspaceKey, mergeStudy, studyChanges } from './merge.js';
+import { validateStudyData } from './db.js';
+import { idb, referencedImages } from './idb.js';
 import { PERSONAL_EMPTY_DATA } from './seed.js';
 import { showToast } from '../utils/helpers.js';
 
@@ -7,32 +9,71 @@ const publishableKey = 'sb_publishable_CBDryAK3wStCDz8Ok6HrHg_pafQFDm4';
 let cloudSession = null;
 
 async function cloudRequest(path, body, session, prefer, method) {
-  const headers = { apikey: publishableKey, 'Content-Type': 'application/json' };
+  const binary = body instanceof Blob;
+  const headers = { apikey: publishableKey, 'Content-Type': binary ? body.type : 'application/json' };
   if (session) headers.Authorization = 'Bearer ' + session.access_token;
   if (prefer) headers.Prefer = prefer;
   const response = await fetch(projectUrl + path, {
     method: method || (body ? 'POST' : 'GET'), headers, cache: 'no-store',
-    body: JSON.stringify(body), signal: AbortSignal.timeout(30000)
+    body: binary ? body : JSON.stringify(body), signal: AbortSignal.timeout(30000)
   });
   if (!response.ok) {
     const error = await response.json().catch(() => ({}));
-    throw Object.assign(new Error(error.msg || error.message || 'Ошибка Supabase ' + response.status), {status:response.status, code:error.error_code});
+    throw Object.assign(new Error(error.msg || error.message || error.error || 'Ошибка Supabase ' + response.status), {status:response.status, code:error.error_code || error.code});
   }
+  if (path.startsWith('/storage/') && !body) return response.blob();
   return response.status === 204 ? null : response.json();
 }
 
-export function personalBackup(store) {
-  if (store.mode !== 'personal') throw new Error('Включите личный режим');
+const imageBucket = '/storage/v1/object/focus-study-images/';
+const cloudFormat = 'focus-study-v3';
+
+async function imageHash(blob) {
+  const bytes = await crypto.subtle.digest('SHA-256', await blob.arrayBuffer());
+  return Array.from(new Uint8Array(bytes), x => x.toString(16).padStart(2, '0')).join('');
+}
+
+async function makePayload(workspace, known, session) {
   const media = Object.create(null);
-  const workspace = JSON.parse(JSON.stringify(store.state, (key, value) => {
-    if (key === 'mediaId' && value) {
-      if (!store.mediaCache.has(value)) throw new Error('Не найдено изображение ' + value);
-      media[value] = store.mediaCache.get(value);
+  for (const id of referencedImages(workspace)) {
+    if (known?.[id] && /^[a-f0-9]{64}$/.test(known[id])) {
+      media[id] = known[id];
+      continue;
     }
-    return value;
-  }));
-  return { backupFormat: 'focus-study-idb-v2', exportedAt: new Date().toISOString(),
-    mode: 'personal', workspace, media };
+    const blob = await localStore.getImage(id);
+    if (!blob) throw new Error('Нет изображения ' + id);
+    const hash = await imageHash(blob);
+    try {
+      await cloudRequest(imageBucket + session.user.id + '/' + hash, blob, session);
+    } catch (error) {
+      if (error.code !== 'Duplicate' && error.code !== 'KeyAlreadyExists' &&
+          !/already exists/i.test(error.message)) throw error;
+    }
+    media[id] = hash;
+  }
+  return {backupFormat:cloudFormat, exportedAt:new Date().toISOString(), mode:'personal', workspace, media};
+}
+
+async function hydrateCopy(copy, session) {
+  if (copy?.mode !== 'personal' || ![cloudFormat,'focus-study-idb-v2'].includes(copy.backupFormat)) {
+    throw new Error('Неподдерживаемая версия копии');
+  }
+  validateStudyData(copy.workspace);
+  if (copy.backupFormat !== cloudFormat) return copy;
+  const media = Object.create(null);
+  for (const id of referencedImages(copy.workspace)) {
+    const hash = copy.media?.[id];
+    if (!/^[a-f0-9]{64}$/.test(hash)) throw new Error('Нет ссылки на изображение');
+    const blob = await localStore.getImage(id);
+    if (blob && await imageHash(blob) === hash) continue;
+    const url = '/storage/v1/object/authenticated/focus-study-images/' + session.user.id + '/' + hash;
+    const incoming = await cloudRequest(url, undefined, session);
+    if (!incoming.type.startsWith('image/') || await imageHash(incoming) !== hash) {
+      throw new Error('Не удалось проверить изображение');
+    }
+    media[id] = incoming;
+  }
+  return {...copy, media};
 }
 
 const cloudKey = 'study.session.' + projectUrl;
@@ -42,6 +83,8 @@ let cloudStatus = '', cloudConflict = null, cloudPanel = null;
 
 function cloudReport(message) {
   cloudStatus = message;
+  localStore.cloudStatus = cloudSession && localStore.mode === 'personal' ? message : '';
+  localStore.onStatus?.();
   cloudPanel?.();
 }
 
@@ -70,7 +113,10 @@ export function startCloud(store) {
   localStore = store;
   if (!projectUrl || !publishableKey.startsWith('sb_publishable_') || store.idbFallbackActive) return;
   try { cloudSession = JSON.parse(localStorage.getItem(cloudKey)); } catch {}
-  store.onLocalCommit = () => scheduleCloud();
+  store.onLocalCommit = () => {
+    cloudReport(cloudSession && store.mode === 'personal' ? (navigator.onLine ? 'Ожидает синхронизации' : 'Офлайн') : '');
+    scheduleCloud();
+  };
   for (const event of ['online','offline','pageshow','focus']) {
     window.addEventListener(event, () => scheduleCloud(100));
   }
@@ -83,6 +129,7 @@ export function startCloud(store) {
     scheduleCloud();
   });
   setInterval(() => { if (!document.hidden && !cloudBusy) scheduleCloud(50); }, 45000);
+  if (cloudSession) cloudReport('Проверка обновлений…');
   scheduleCloud(0);
 }
 
@@ -118,12 +165,6 @@ function subscribeCloud(session) {
   };
 }
 
-// PostgreSQL jsonb can reorder keys. Compare content independently of object order.
-function workspaceKey(value) {
-  return JSON.stringify(value, (_, v) => v && typeof v === 'object' && !Array.isArray(v)
-    ? Object.fromEntries(Object.keys(v).sort().map(k => [k, v[k]])) : v);
-}
-
 export function syncDecision(base, local, revision, empty) {
   if (!revision) return base ? 'conflict' : 'push';
   if (!base) return local === empty ? 'pull' : 'conflict';
@@ -131,18 +172,30 @@ export function syncDecision(base, local, revision, empty) {
   return revision === base.revision ? 'push' : 'conflict';
 }
 
-async function runCloud(choice) {
+function runCloud(choice) {
+  if (navigator.locks) {
+    return navigator.locks.request('focus-cloud', {ifAvailable:true}, lock => {
+      if (lock) return syncWorkspace(choice);
+      scheduleCloud(2000);
+    });
+  }
+  return syncWorkspace(choice);
+}
+
+async function syncWorkspace(choice) {
   if (cloudBusy) { cloudPending = true; return; }
   const store = localStore;
   let session = cloudSession;
-  if (!session || store.mode !== 'personal' || !navigator.onLine) return;
-  const active = () => session === cloudSession && store.mode === 'personal';
+  if (!session || store.mode !== 'personal' || !navigator.onLine || store.dirty || store.busy) return;
+  const change = store.change;
+  const active = () => session === cloudSession && store.mode === 'personal' &&
+    !store.busy && !store.dirty && store.change === change;
   cloudBusy = true;
   try {
     if (session.expires_at * 1000 < Date.now() + 90000) {
       const updated = await cloudRequest('/auth/v1/token?grant_type=refresh_token',
         {refresh_token:session.refresh_token});
-      if (!active()) return;
+      if (session !== cloudSession) return;
       saveSession(updated);
       session = updated;
     }
@@ -153,53 +206,88 @@ async function runCloud(choice) {
     const path = '/rest/v1/study_backups?user_id=eq.' + user;
     const [head] = await cloudRequest(path + '&select=revision', undefined, session);
     if (!active()) return;
+    if (!await idb.current('personal')) return store.refreshTab();
+    if (!active()) return;
     const revision = head?.revision;
-    let key = workspaceKey(store.state);
+    const key = workspaceKey(store.state);
+    let workspace = JSON.parse(key);
     let action = syncDecision(base, key, revision, workspaceKey(PERSONAL_EMPTY_DATA));
     if (saved && !base) action = 'conflict';
-    if (choice && cloudConflict && cloudConflict.revision === revision && cloudConflict.key === key) action = choice;
+    const explicit = choice && cloudConflict?.user === user && cloudConflict.revision === revision && cloudConflict.key === key;
+    if (explicit) action = choice;
+    if (action === 'idle' && !base.media) action = 'push';
     if (action === 'idle') {
       cloudConflict = null;
       return cloudReport('Синхронизировано');
     }
+
+    let remote;
+    let incoming;
+    if (revision && (action === 'pull' || (action === 'conflict' && (!saved || base)))) {
+      if (store.editing()) {
+        scheduleCloud(3000);
+        return cloudReport('Ожидаем завершения редактирования');
+      }
+      const [row] = await cloudRequest(path + '&revision=eq.' + revision + '&select=payload', undefined, session);
+      if (!active()) return;
+      if (!row) return scheduleCloud();
+      remote = row.payload;
+      validateStudyData(remote.workspace);
+      if (action === 'conflict') {
+        if (key === workspaceKey(remote.workspace)) action = 'pull';
+        else if (base) {
+          try {
+            workspace = mergeStudy(JSON.parse(base.key), workspace, remote.workspace);
+            action = workspaceKey(workspace) === workspaceKey(remote.workspace) ? 'pull' : 'merge';
+          } catch { action = 'conflict'; }
+        }
+      }
+      if (action === 'pull' || action === 'merge') {
+        if (action === 'pull') workspace = remote.workspace;
+        incoming = await hydrateCopy(remote, session);
+      }
+    }
+    if (!active()) return;
     if (action === 'conflict') {
-      if (!cloudConflict) showToast('Синхронизация приостановлена. Выберите версию в настройках.');
-      cloudConflict = {revision,key};
-      return cloudReport('Версии различаются. Выберите, какие данные оставить на обоих устройствах.');
+      if (!cloudConflict) showToast('Версии различаются. Откройте настройки.');
+      cloudConflict = {revision,key,user};
+      return cloudReport('Конфликт. Выберите версию для обоих устройств.');
     }
     cloudConflict = null;
     cloudReport('Синхронизация…');
-    let next = revision;
-    if (action === 'push') {
-      const payload = personalBackup(store);
-      const url = revision ? path + '&revision=eq.' + revision + '&select=revision'
-        : '/rest/v1/study_backups?select=revision';
-      const [row] = await cloudRequest(url, {user_id:user,payload}, session,
-        'return=representation', revision ? 'PATCH' : 'POST');
-      if (!row) return scheduleCloud(100);
-      next = row.revision;
-    } else {
-      const [row] = await cloudRequest(path + '&revision=eq.' + revision + '&select=payload', undefined, session);
+    if (incoming) {
+      if (store.editing() || key !== workspaceKey(store.state)) return scheduleCloud(1500);
+      await store.restoreCloudBackup({...incoming, workspace});
       if (!active()) return;
-      if (!row || workspaceKey(store.state) !== key) return scheduleCloud();
-      const copy = row.payload;
-      if (copy?.mode !== 'personal' || copy.backupFormat !== 'focus-study-idb-v2' ||
-          !Array.isArray(copy.workspace?.subjects) || !copy.media || typeof copy.media !== 'object' ||
-          Array.isArray(copy.media)) throw new Error('Неподдерживаемая копия');
-      if (document.querySelector('#modal-root:not(:empty), input:focus, textarea:focus, [contenteditable]:focus')) {
-        scheduleCloud(3000);
-        return cloudReport('Обновление после завершения редактирования');
-      }
-      const shell = document.getElementById('app');
-      shell.inert = true;
-      try {
-        await store.restoreCloudBackup(copy);
-        key = workspaceKey(store.state);
-      } finally { shell.inert = false; }
+      workspace = structuredClone(store.state);
     }
-    if (!active()) return;
-    await idb.setMeta(cloudMeta, {user, revision:next, key});
-    cloudReport('Синхронизировано');
+    let next = revision;
+    let media = remote?.backupFormat === cloudFormat ? remote.media : {};
+    if (action !== 'pull') {
+      const previous = remote || (base?.revision === revision && base?.media ? {
+        workspace:JSON.parse(base.key), media:base.media, backupFormat:cloudFormat
+      } : null);
+      const known = previous?.backupFormat === cloudFormat ? previous.media : base?.media;
+      const payload = await makePayload(workspace, known, session);
+      if (!active() || !await idb.current('personal') || !active()) return scheduleCloud();
+      media = payload.media;
+      if (previous && revision && previous.backupFormat === cloudFormat) {
+        const changes = studyChanges(previous, payload);
+        next = await cloudRequest('/rest/v1/rpc/study_patch', {expected:revision, changes}, session);
+      } else {
+        const url = revision ? path + '&revision=eq.' + revision + '&select=revision'
+          : '/rest/v1/study_backups?select=revision';
+        const [row] = await cloudRequest(url, {user_id:user,payload}, session,
+          'return=representation', revision ? 'PATCH' : 'POST');
+        next = row?.revision;
+      }
+      if (!next) return scheduleCloud(100);
+    }
+    if (session !== cloudSession) return;
+    await idb.setMeta(cloudMeta, {user, revision:next, key:workspaceKey(workspace),
+      media:action === 'pull' && remote.backupFormat !== cloudFormat ? null : media});
+    if (active()) cloudReport('Синхронизировано');
+    else scheduleCloud();
   } catch (error) {
     if (!active()) return;
     if (error.status === 401 || error.code === 'refresh_token_not_found' || error.code === 'refresh_token_already_used') {
@@ -236,13 +324,42 @@ export function mountSupabase(root, store) {
     status.textContent = [cloudSession?.user.email, cloudStatus,
       personal ? 'После входа личные данные и изображения синхронизируются автоматически. Выход оставляет данные на устройстве.' :
         'Для синхронизации выключите тестовый режим.'].filter(Boolean).join(' · ');
+    if (!cloudSession || history.dataset.owner !== cloudSession.user.id) history.replaceChildren();
+    history.dataset.owner = cloudSession?.user.id || '';
     form.innerHTML = cloudSession ?
       (personal ? (cloudConflict ? button('push', 'Оставить данные устройства') +
         (cloudConflict.revision ? button('pull', 'Загрузить из облака') : '') :
-        button('sync', 'Проверить обновления')) : '') + button('logout', 'Выйти') :
+        button('sync', 'Проверить обновления') + button('history', 'История версий')) : '') + button('logout', 'Выйти') :
       (personal ? '<input class="ege-input" name="email" placeholder="Электронная почта" type="email" autocomplete="username" required>' +
         '<input class="ege-input" name="password" placeholder="Пароль" type="password" autocomplete="current-password" required>' +
         button('login', 'Войти и включить синхронизацию') + button('signup', 'Зарегистрироваться') : '');
+  }
+  const history = document.createElement('div');
+  root.append(history);
+  async function showHistory(session) {
+    const rows = await cloudRequest('/rest/v1/study_history?select=revision,period,saved_at&order=saved_at.desc', undefined, session);
+    if (session !== cloudSession || !root.isConnected) return;
+    history.textContent = rows.length ? '' : 'История появится после следующего изменения.';
+    for (const row of rows) {
+      const btn = document.createElement('button');
+      btn.className = 'btn btn-soft btn-sm';
+      btn.style.marginTop = '8px';
+      btn.textContent = (row.period === 'day' ? 'День' : 'Неделя') + ' · до ' + new Date(row.saved_at).toLocaleString('ru-RU');
+      btn.onclick = async () => {
+        if (!confirm('Восстановить эту версию на всех устройствах? Сначала создадим локальный снимок.')) return;
+        const key = workspaceKey(store.state);
+        try {
+          const [item] = await cloudRequest('/rest/v1/study_history?select=payload&revision=eq.' + row.revision + '&limit=1', undefined, session);
+          if (!item) throw new Error('Снимок устарел');
+          const copy = await hydrateCopy(item.payload, session);
+          if (cloudBusy || session !== cloudSession || !root.isConnected || store.dirty ||
+              workspaceKey(store.state) !== key || cloudConflict) throw new Error('Проверьте синхронизацию и повторите');
+          await store.replaceWorkspace(copy, 'Перед откатом облачной версии');
+          showToast('Версия восстановлена');
+        } catch (error) { showToast(error.message); }
+      };
+      history.append(btn);
+    }
   }
   cloudPanel = draw;
   form.onsubmit = async event => {
@@ -261,6 +378,9 @@ export function mountSupabase(root, store) {
       } else if (action === 'logout') {
         saveSession(null);
         await cloudRequest('/auth/v1/logout?scope=local', {}, session);
+      } else if (action === 'history') {
+        if (history.childNodes.length) history.replaceChildren();
+        else await showHistory(session);
       } else if (action === 'sync') {
         await runCloud();
       } else if (confirm(action === 'push' ?

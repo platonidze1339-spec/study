@@ -34,6 +34,9 @@ class FocusStudyApp {
 
   async boot() {
     await store.init();
+    store.onStatus = () => this.updateStatus();
+    document.getElementById('retry-save').onclick = () => store.commitToIndexedDb();
+    document.getElementById('rescue-json').onclick = () => store.downloadBackup().catch(e => showToast(e.message));
     startCloud(store);
     this.route.subjectId =
       store.state.profile.lastSubjectId || store.getSubjects()[0]?.id || 'russian';
@@ -42,9 +45,65 @@ class FocusStudyApp {
     this.render();
   }
 
-  registerServiceWorker() {
-    if ('serviceWorker' in navigator && location.protocol.startsWith('http')) {
-      navigator.serviceWorker.register('./sw.js').catch(() => {});
+  updateStatus() {
+    const warning = document.getElementById('save-warning');
+    warning.hidden = !store.saveFailed;
+    warning.querySelector('span').textContent = store.localStatus;
+    const strip = this.root.querySelector('.sync-strip');
+    if (!strip) return;
+    const message = store.dirty || store.saveFailed ? store.localStatus : store.cloudStatus || store.localStatus;
+    strip.classList.toggle('warning', /ошибк|конфликт|приостанов|офлайн|нет сети/i.test(message));
+    strip.querySelector('span').textContent = message.length > 65 ? 'Проверьте синхронизацию в настройках' : message;
+    const button = strip.querySelector('button');
+    button.hidden = !this.waiting;
+    button.onclick = async () => {
+      if (store.busy || store.editing()) return showToast('Завершите редактирование перед обновлением');
+      if (store.dirty && !await store.commitToIndexedDb()) return;
+      this.reloading = true;
+      this.waiting.postMessage('activate');
+    };
+    const diagnostics = document.getElementById('save-diagnostics');
+    if (diagnostics) {
+      const time = store.lastSavedAt ? new Date(store.lastSavedAt).toLocaleTimeString('ru-RU') : '—';
+      diagnostics.textContent = 'Последняя запись на устройстве · ' + time + ' · ' + (this.offlineStatus || 'Проверяем офлайн-режим');
+    }
+  }
+
+  async registerServiceWorker() {
+    if (!('serviceWorker' in navigator) || !location.protocol.startsWith('http')) {
+      this.offlineStatus = 'Для офлайн-установки откройте сайт через HTTPS или localhost';
+      return;
+    }
+    const workers = navigator.serviceWorker;
+    workers.addEventListener('controllerchange', () => {
+      if (this.reloading && !store.dirty) location.reload();
+      else {
+        this.waiting = null;
+        this.updateStatus();
+      }
+    });
+    try {
+      const registration = await workers.register('./sw.js', {updateViaCache:'none'});
+      const inspect = () => {
+        this.waiting = registration.waiting && workers.controller ? registration.waiting : null;
+        this.updateStatus();
+      };
+      const track = () => {
+        const worker = registration.installing;
+        worker?.addEventListener('statechange', () => {
+          if (worker.state === 'redundant') this.offlineStatus = 'Не удалось скачать обновление';
+          inspect();
+        });
+        inspect();
+      };
+      registration.addEventListener('updatefound', track);
+      track();
+      await workers.ready;
+      this.offlineStatus = 'Офлайн-режим готов';
+      inspect();
+    } catch {
+      this.offlineStatus = 'Офлайн-установка недоступна';
+      this.updateStatus();
     }
   }
 
@@ -170,6 +229,7 @@ class FocusStudyApp {
     this.root.innerHTML = `
       <main id="view-root" style="flex:1;"></main>
       <nav class="ios-tabbar" aria-label="Основная навигация">
+        <div class="sync-strip"><span role="status"></span><button hidden>Обновить</button></div>
         <div class="ios-tabbar-inner">
           <button class="tab-item ${this.route.tab === 'home' ? 'active' : ''}" data-nav="home">
             ${ICONS.home}
@@ -215,6 +275,7 @@ class FocusStudyApp {
       });
     });
 
+    this.updateStatus();
     this.renderFocusIsland();
   }
 }
@@ -226,4 +287,3 @@ if (document.readyState === 'loading') {
 } else {
   new FocusStudyApp();
 }
-

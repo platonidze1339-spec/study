@@ -7,12 +7,14 @@ const STORE_WORKSPACES = 'workspaces';
 const STORE_SNAPSHOTS = 'snapshots';
 const STORE_MEDIA = 'media';
 
-const MAX_SNAPSHOTS_PER_MODE = 8;
+const MAX_SNAPSHOTS_PER_MODE = 15;
 
 class IndexedDbEngine {
   constructor() {
     this.dbPromise = null;
     this.writeQueue = Promise.resolve();
+    this.versions = new Map();
+    this.savedTimes = new Map();
   }
 
   open() {
@@ -57,6 +59,7 @@ class IndexedDbEngine {
       req.onerror = () => reject(req.error || new Error('Ошибка открытия IndexedDB'));
     });
 
+    this.dbPromise.catch(() => { this.dbPromise = null; });
     return this.dbPromise;
   }
 
@@ -75,6 +78,7 @@ class IndexedDbEngine {
       const tx = db.transaction(STORE_META, 'readonly');
       const req = tx.objectStore(STORE_META).get(key);
       req.onsuccess = () => resolve(req.result ? req.result.value : undefined);
+      tx.onabort = () => reject(tx.error || new Error('Чтение отменено'));
       req.onerror = () => reject(req.error);
     });
   }
@@ -86,19 +90,32 @@ class IndexedDbEngine {
         const tx = db.transaction(STORE_META, 'readwrite');
         tx.objectStore(STORE_META).put({ key, value, updatedAt: new Date().toISOString() });
         tx.oncomplete = () => resolve(true);
-        tx.onerror = () => reject(tx.error);
+        tx.onabort = tx.onerror = () => reject(tx.error || new Error('Транзакция отменена'));
       });
     });
   }
 
-  async getWorkspace(mode) {
+  async readWorkspace(mode) {
     const db = await this.open();
     return new Promise((resolve, reject) => {
       const tx = db.transaction(STORE_WORKSPACES, 'readonly');
       const req = tx.objectStore(STORE_WORKSPACES).get(mode);
-      req.onsuccess = () => resolve(req.result ? req.result.payload : null);
+      req.onsuccess = () => resolve(req.result);
+      tx.onabort = () => reject(tx.error || new Error('Чтение отменено'));
       req.onerror = () => reject(req.error);
     });
+  }
+
+  async getWorkspace(mode) {
+    const row = await this.readWorkspace(mode);
+    this.versions.set(mode, row?.revision ?? row?.updatedAt);
+    this.savedTimes.set(mode, row?.updatedAt);
+    return row?.payload;
+  }
+
+  async current(mode) {
+    const row = await this.readWorkspace(mode);
+    return this.versions.get(mode) === (row?.revision ?? row?.updatedAt);
   }
 
   async saveWorkspace(mode, payload, media = null) {
@@ -106,22 +123,37 @@ class IndexedDbEngine {
     return this.enqueueWrite(async () => {
       const db = await this.open();
       return new Promise((resolve, reject) => {
-        const tx = db.transaction(media ? [STORE_WORKSPACES, STORE_MEDIA] : STORE_WORKSPACES, 'readwrite');
-        if (media) {
-          const images = tx.objectStore(STORE_MEDIA);
-          for (const [id, dataUrl] of Object.entries(media)) {
-            images.put({ id, dataUrl, createdAt: new Date().toISOString() });
+        const stores = media ? [STORE_WORKSPACES, STORE_MEDIA] : [STORE_WORKSPACES];
+        const tx = db.transaction(stores, 'readwrite');
+        const table = tx.objectStore(STORE_WORKSPACES);
+        const revision = crypto.randomUUID?.() || Array.from(crypto.getRandomValues(new Uint32Array(4))).join('-');
+        const createdAt = new Date().toISOString();
+        const check = table.get(mode);
+        let failure;
+        check.onsuccess = () => {
+          const previous = check.result?.revision ?? check.result?.updatedAt;
+          if (previous !== this.versions.get(mode)) {
+            failure = new DOMException('Данные изменились в другой вкладке. Сохраните JSON и обновите страницу.', 'VersionError');
+            tx.abort();
+            return;
           }
-        }
-        tx.objectStore(STORE_WORKSPACES).put({
-          mode,
-          updatedAt: new Date().toISOString(),
-          schemaVersion: 2,
-          payload: cloned
-        });
-        tx.onabort = () => reject(tx.error || new Error('Запись отменена'));
-        tx.oncomplete = () => resolve(true);
-        tx.onerror = () => reject(tx.error);
+          try {
+            if (media) {
+              const images = tx.objectStore(STORE_MEDIA);
+              for (const [id, blob] of Object.entries(media)) images.put({id, blob, createdAt});
+            }
+            table.put({mode, revision, updatedAt: createdAt, schemaVersion: 2, payload: cloned});
+          } catch (error) {
+            failure = error;
+            tx.abort();
+          }
+        };
+        tx.onabort = () => reject(failure || tx.error || new Error('Запись отменена'));
+        tx.oncomplete = () => {
+          this.versions.set(mode, revision);
+          this.savedTimes.set(mode, createdAt);
+          resolve(revision);
+        };
       });
     });
   }
@@ -147,7 +179,7 @@ class IndexedDbEngine {
           payload: cloned
         });
         tx.oncomplete = () => resolve(true);
-        tx.onerror = () => reject(tx.error);
+        tx.onabort = tx.onerror = () => reject(tx.error || new Error('Транзакция отменена'));
       });
 
       await this.pruneOldSnapshotsInner(db, mode);
@@ -161,6 +193,7 @@ class IndexedDbEngine {
       const idx = tx.objectStore(STORE_SNAPSHOTS).index('by_mode');
       const req = idx.getAll(mode);
       req.onsuccess = () => resolve(req.result || []);
+      tx.onabort = () => reject(tx.error || new Error('Чтение отменено'));
       req.onerror = () => reject(req.error);
     });
 
@@ -173,7 +206,7 @@ class IndexedDbEngine {
       const os = tx.objectStore(STORE_SNAPSHOTS);
       for (const item of toDelete) os.delete(item.id);
       tx.oncomplete = () => resolve(true);
-      tx.onerror = () => reject(tx.error);
+      tx.onabort = tx.onerror = () => reject(tx.error || new Error('Транзакция отменена'));
     });
   }
 
@@ -188,6 +221,7 @@ class IndexedDbEngine {
         list.sort((a, b) => b.createdAt.localeCompare(a.createdAt));
         resolve(list);
       };
+      tx.onabort = () => reject(tx.error || new Error('Чтение отменено'));
       req.onerror = () => reject(req.error);
     });
   }
@@ -198,26 +232,20 @@ class IndexedDbEngine {
       const tx = db.transaction(STORE_SNAPSHOTS, 'readonly');
       const req = tx.objectStore(STORE_SNAPSHOTS).get(snapshotId);
       req.onsuccess = () => resolve(req.result ? req.result.payload : null);
+      tx.onabort = () => reject(tx.error || new Error('Чтение отменено'));
       req.onerror = () => reject(req.error);
     });
   }
 
   // Медиа-хранилище для картинок (карты, графики, схемы) без переполнения JSON-состояния
-  async saveMedia({ id, dataUrl, mimeType = 'image/jpeg', width = 0, height = 0 }) {
+  async saveMedia(id, blob) {
     return this.enqueueWrite(async () => {
       const db = await this.open();
       return new Promise((resolve, reject) => {
         const tx = db.transaction(STORE_MEDIA, 'readwrite');
-        tx.objectStore(STORE_MEDIA).put({
-          id,
-          dataUrl,
-          mimeType,
-          width,
-          height,
-          createdAt: new Date().toISOString()
-        });
+        tx.objectStore(STORE_MEDIA).put({id, blob, createdAt: new Date().toISOString()});
         tx.oncomplete = () => resolve(id);
-        tx.onerror = () => reject(tx.error);
+        tx.onabort = tx.onerror = () => reject(tx.error || new Error('Транзакция отменена'));
       });
     });
   }
@@ -228,39 +256,39 @@ class IndexedDbEngine {
       const tx = db.transaction(STORE_MEDIA, 'readonly');
       const req = tx.objectStore(STORE_MEDIA).get(id);
       req.onsuccess = () => resolve(req.result || null);
+      tx.onabort = () => reject(tx.error || new Error('Чтение отменено'));
       req.onerror = () => reject(req.error);
     });
   }
 
-  async getAllMediaMap() {
-    const db = await this.open();
-    return new Promise((resolve, reject) => {
-      const tx = db.transaction(STORE_MEDIA, 'readonly');
-      const req = tx.objectStore(STORE_MEDIA).getAll();
-      req.onsuccess = () => {
-        const map = {};
-        for (const item of req.result || []) {
-          map[item.id] = item.dataUrl;
-        }
-        resolve(map);
-      };
-      req.onerror = () => reject(req.error);
-    });
-  }
-
-  async restoreMediaMap(mediaMap = {}) {
-    const entries = Object.entries(mediaMap);
-    if (!entries.length) return;
+  // Keep images used by either workspace or any snapshot. New drafts get a grace period.
+  async pruneMedia() {
     return this.enqueueWrite(async () => {
       const db = await this.open();
       return new Promise((resolve, reject) => {
-        const tx = db.transaction(STORE_MEDIA, 'readwrite');
-        const os = tx.objectStore(STORE_MEDIA);
-        for (const [id, dataUrl] of entries) {
-          os.put({ id, dataUrl, createdAt: new Date().toISOString() });
+        const tx = db.transaction([STORE_MEDIA, STORE_WORKSPACES, STORE_SNAPSHOTS], 'readwrite');
+        const used = new Set();
+        let pending = 2;
+        for (const name of [STORE_WORKSPACES, STORE_SNAPSHOTS]) {
+          const req = tx.objectStore(name).openCursor();
+          req.onsuccess = () => {
+            const cursor = req.result;
+            if (cursor) {
+              for (const id of referencedImages(cursor.value.payload)) used.add(id);
+              cursor.continue();
+            } else if (--pending === 0) {
+              const images = tx.objectStore(STORE_MEDIA).openCursor();
+              images.onsuccess = () => {
+                const item = images.result;
+                if (!item) return;
+                if (!used.has(item.key) && Date.parse(item.value.createdAt) < Date.now() - 7 * 86400000) item.delete();
+                item.continue();
+              };
+            }
+          };
         }
-        tx.oncomplete = () => resolve(true);
-        tx.onerror = () => reject(tx.error);
+        tx.oncomplete = () => resolve();
+        tx.onabort = tx.onerror = () => reject(tx.error || new Error('Транзакция отменена'));
       });
     });
   }
@@ -325,5 +353,33 @@ export function compressImageFileToDataUrl(file, maxDimension = 1280, quality = 
       img.src = String(reader.result);
     };
     reader.readAsDataURL(file);
+  });
+}
+
+export function referencedImages(data) {
+  const ids = new Set();
+  function visit(value) {
+    if (!value || typeof value !== 'object') return;
+    if (typeof value.mediaId === 'string' && value.mediaId) ids.add(value.mediaId);
+    for (const child of Object.values(value)) visit(child);
+  }
+  visit(data);
+  return ids;
+}
+
+export function imageBlob(url) {
+  const match = /^data:(image\/(?:png|jpeg|jpg|webp|gif|avif));base64,/i.exec(url);
+  if (!match) throw new Error('Неверный формат изображения');
+  const bytes = Uint8Array.from(atob(url.slice(match[0].length)), c => c.charCodeAt(0));
+  if (!bytes.length) throw new Error('Пустое изображение');
+  return new Blob([bytes], {type:match[1]});
+}
+
+export function imageDataUrl(blob) {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(reader.result);
+    reader.onerror = () => reject(reader.error);
+    reader.readAsDataURL(blob);
   });
 }

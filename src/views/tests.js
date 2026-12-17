@@ -519,7 +519,7 @@ function renderActiveTestRunner(mount, subject, topic, testObj, mode = 'practice
     const isChecked = mode === 'practice' && Boolean(checkedInPractice[q.id]);
     const evalRes = isChecked ? evaluateQuestion(q, answers[q.id]) : null;
     const ptsLabel = `${q.points ?? 1} балл${(q.points ?? 1) === 1 ? '' : (q.points ?? 1) < 5 ? 'а' : 'ов'}`;
-    const qImgSrc = (q.mediaId ? store.getMediaDataUrl(q.mediaId) : '') || q.image || '';
+    const qImgSrc = q.mediaId || q.image || '';
 
     let bodyHtml = '';
 
@@ -724,7 +724,7 @@ function renderActiveTestRunner(mount, subject, topic, testObj, mode = 'practice
 
         ${
           qImgSrc
-            ? `<div style="margin-bottom:12px;"><img src="${qImgSrc}" alt="Иллюстрация к заданию" class="note-image" style="max-height:300px;" /></div>`
+            ? `<div style="margin-bottom:12px;"><img ${q.mediaId ? `data-media="${escapeHtml(q.mediaId)}"` : `src="${escapeHtml(qImgSrc)}"`} alt="Иллюстрация к заданию" class="note-image" style="max-height:300px;" /></div>`
             : ''
         }
 
