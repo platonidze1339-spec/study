@@ -1,0 +1,20 @@
+{
+  "name": "Фокус — Самостоятельное обучение",
+  "short_name": "Фокус",
+  "description": "Минималистичное iOS PWA для подготовки по пошаговому плану, конспектов, тестов и школьного расписания.",
+  "start_url": "./index.html",
+  "scope": "./",
+  "display": "standalone",
+  "orientation": "portrait-primary",
+  "background_color": "#F5F5F7",
+  "theme_color": "#F5F5F7",
+  "lang": "ru",
+  "icons": [
+    {
+      "src": "./assets/icons/icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}
