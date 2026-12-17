@@ -257,7 +257,7 @@ async function syncWorkspace(choice) {
     cloudReport('Синхронизация…');
     if (incoming) {
       if (store.editing() || key !== workspaceKey(store.state)) return scheduleCloud(1500);
-      await store.restoreCloudBackup({...incoming, workspace});
+      await store.restoreCloudBackup({...incoming, workspace}, explicit || !base);
       if (!active()) return;
       workspace = structuredClone(store.state);
     }
@@ -337,14 +337,14 @@ export function mountSupabase(root, store) {
   const history = document.createElement('div');
   root.append(history);
   async function showHistory(session) {
-    const rows = await cloudRequest('/rest/v1/study_history?select=revision,period,saved_at&order=saved_at.desc', undefined, session);
+    const rows = await cloudRequest('/rest/v1/study_history?select=revision,saved_at&order=saved_at.desc&limit=2', undefined, session);
     if (session !== cloudSession || !root.isConnected) return;
     history.textContent = rows.length ? '' : 'История появится после следующего изменения.';
     for (const row of rows) {
       const btn = document.createElement('button');
       btn.className = 'btn btn-soft btn-sm';
       btn.style.marginTop = '8px';
-      btn.textContent = (row.period === 'day' ? 'День' : 'Неделя') + ' · до ' + new Date(row.saved_at).toLocaleString('ru-RU');
+      btn.textContent = 'До ' + new Date(row.saved_at).toLocaleString('ru-RU');
       btn.onclick = async () => {
         if (!confirm('Восстановить эту версию на всех устройствах? Сначала создадим локальный снимок.')) return;
         const key = workspaceKey(store.state);

@@ -441,6 +441,8 @@
 }
 
 .app-shell { padding-bottom: calc(var(--tabbar-height) + var(--safe-bottom) + 52px); }
+.app-shell.without-sync-strip { padding-bottom: calc(var(--tabbar-height) + var(--safe-bottom) + 24px); }
+.sync-strip[hidden] { display: none; }
 .sync-strip {
   min-height: 24px;
   padding: 3px 12px;

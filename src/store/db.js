@@ -1,5 +1,5 @@
 import { DEMO_DATA, PERSONAL_EMPTY_DATA } from './seed.js';
-import { idb, compressImageFileToDataUrl, referencedImages, imageBlob, imageDataUrl } from './idb.js';
+import { idb, SNAPSHOT_INTERVAL, compressImageFileToDataUrl, referencedImages, imageBlob, imageDataUrl } from './idb.js';
 import { uid } from '../utils/helpers.js';
 import {
   computeNextReviewIso,
@@ -10,6 +10,7 @@ import {
 } from '../utils/egeScale.js';
 import { CODE_TESTS } from '../../content/tests/manifest.js';
 
+const STRIP_PREFERENCE = 'focus.showSyncStrip';
 const LEGACY_LS_KEY = 'focus_ios_study_pwa_v1';
 
 class StudyStore {
@@ -21,8 +22,8 @@ class StudyStore {
     this.change = 0;
     this.busy = false;
     this.ready = false;
+    this.showSyncStrip = true;
     this.saveDebounceTimer = null;
-    this.editsSinceSnapshot = 0;
     this.lastSavedAt = null;
     this.idbFallbackActive = false;
   }
@@ -33,6 +34,14 @@ class StudyStore {
   }
 
   async load() {
+    try { this.showSyncStrip = localStorage.getItem(STRIP_PREFERENCE) !== 'false'; }
+    catch { /* Use the default if browser settings block storage. */ }
+    window.addEventListener('storage', event => {
+      if (event.key === STRIP_PREFERENCE) {
+        this.showSyncStrip = event.newValue !== 'false';
+        this.onStatus?.();
+      }
+    });
     this.requestPersistentStorage();
     this.bindLifecycleFlush();
 
@@ -57,7 +66,6 @@ class StudyStore {
           demoWorkspace = structuredClone(DEMO_DATA);
         }
         await idb.saveWorkspace('demo', demoWorkspace);
-        await idb.createSnapshot('demo', demoWorkspace, 'Инициализация базы IndexedDB');
       } else {
         demoWorkspace = this.mergeWithDefaults(DEMO_DATA, demoWorkspace);
       }
@@ -81,6 +89,10 @@ class StudyStore {
     this.report(this.idbFallbackActive ? 'Резервное хранилище · только текст' : 'На устройстве');
     if (!this.idbFallbackActive) {
       this.watchImages();
+      for (const mode of ['demo','personal']) {
+        await idb.updateSnapshots(mode).catch(error => this.report(error.message, true));
+      }
+      setInterval(() => this.autoSnapshot(), SNAPSHOT_INTERVAL);
       idb.pruneMedia().catch(error => console.warn(error));
     }
     this.ready = true;
@@ -104,6 +116,12 @@ class StudyStore {
     if (navigator.storage && navigator.storage.persist) {
       navigator.storage.persist().catch(() => {});
     }
+  }
+
+  setSyncStrip(visible) {
+    localStorage.setItem(STRIP_PREFERENCE, String(visible));
+    this.showSyncStrip = visible;
+    this.onStatus?.();
   }
 
   report(message, failed = false) {
@@ -136,6 +154,7 @@ class StudyStore {
       this.channel = new BroadcastChannel('focus-workspace-v2');
       this.channel.onmessage = ({data}) => {
         if (data === this.mode) this.refreshTab();
+        if (data?.snapshot === this.mode) this.onSnapshots?.();
       };
     }
   }
@@ -223,11 +242,6 @@ class StudyStore {
     this.lastSavedAt = new Date().toISOString();
     this.report(this.idbFallbackActive ? 'Резервное хранилище · только текст' : 'Сохранено на устройстве');
     this.onLocalCommit?.();
-    if (!this.idbFallbackActive && ++this.editsSinceSnapshot >= 20) {
-      this.editsSinceSnapshot = 0;
-      idb.createSnapshot(mode, this.state, 'Автоматическая контрольная точка')
-        .catch(error => this.report('Ошибка снимка. ' + error.message, true));
-    }
     return true;
   }
 
@@ -245,7 +259,6 @@ class StudyStore {
       this.change++;
       this.lastSavedAt = idb.savedTimes.get(target);
       this.state = this.mergeWithDefaults(target === 'personal' ? PERSONAL_EMPTY_DATA : DEMO_DATA, loaded);
-      this.editsSinceSnapshot = 0;
       this.onLocalCommit?.();
       this.notify();
       return true;
@@ -869,9 +882,30 @@ class StudyStore {
   }
 
   // --- Snapshots & Reliable Backup ---
+  async autoSnapshot() {
+    if (this.busy || this.idbFallbackActive) return;
+    try {
+      if (this.dirty && !await this.commitToIndexedDb()) return;
+      const mode = this.mode;
+      const id = await idb.updateSnapshots(mode, 'Автоматическая копия', true);
+      if (id) this.snapshotChanged(mode);
+    } catch (error) {
+      this.report('Ошибка снимка. ' + error.message, true);
+    }
+  }
+
+  snapshotChanged(mode) {
+    this.channel?.postMessage({snapshot:mode});
+    if (mode === this.mode) this.onSnapshots?.();
+  }
+
   async createManualSnapshot(reason = 'Ручная точка сохранения') {
     if (this.idbFallbackActive || (this.dirty && !await this.commitToIndexedDb())) throw new Error('Снимок недоступен');
-    return idb.createSnapshot(this.mode, this.state, reason);
+    const mode = this.mode;
+    const id = await idb.updateSnapshots(mode, reason);
+    if (!id) throw new Error('Снимок недоступен');
+    this.snapshotChanged(mode);
+    return id;
   }
 
   async listSnapshots() {
@@ -922,9 +956,9 @@ class StudyStore {
     setTimeout(() => URL.revokeObjectURL(url), 30000);
   }
 
-  async restoreCloudBackup(copy) {
+  async restoreCloudBackup(copy, manual = false) {
     if (this.mode !== 'personal') throw new Error('Включите личный режим');
-    await this.replaceWorkspace(copy, 'Перед восстановлением из Supabase', false);
+    await this.replaceWorkspace(copy, manual ? 'Перед восстановлением из Supabase' : null, false);
   }
 
   async replaceWorkspace(copy, reason, publish = true) {
@@ -951,7 +985,10 @@ class StudyStore {
           if (!existing) media[id] = blob;
         }
       }
-      await idb.createSnapshot(mode, this.state, reason);
+      if (reason) {
+        await idb.updateSnapshots(mode, reason);
+        this.snapshotChanged(mode);
+      }
       if (this.dirty) throw new Error('Данные изменились во время восстановления');
       await idb.saveWorkspace(mode, next, media);
       this.state = next;

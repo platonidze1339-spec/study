@@ -41,12 +41,23 @@ export function renderSettingsView(container) {
         </div>
       </div>
 
+      <div class="card" style="display:flex;align-items:center;justify-content:space-between;gap:16px;margin-bottom:22px;">
+        <div>
+          <label for="toggle-sync-strip" style="font-weight:650;">Показывать статус синхронизации</label>
+          <p style="font-size:13.5px;color:var(--text-secondary);margin:5px 0 0;">Если скрыть строку над нижним меню, синхронизация продолжит работать.</p>
+        </div>
+        <label class="ios-switch">
+          <input type="checkbox" id="toggle-sync-strip" ${store.showSyncStrip ? 'checked' : ''} />
+          <span class="ios-switch-slider"></span>
+        </label>
+      </div>
+
       <section id="cloud" class="card" style="margin-bottom:22px;padding:18px 20px;"></section>
 
       <!-- IndexedDB Reliability & Snapshots Section -->
       <div class="section-header" style="margin-top:6px;">
         <h2 class="section-title">Надёжность хранения (IndexedDB)</h2>
-        <button class="section-link" id="btn-create-snap">+ Создать снапшот</button>
+        <button class="section-link" id="btn-create-snap">+ Создать копию</button>
       </div>
 
       <div class="card" style="margin-bottom:22px;">
@@ -148,7 +159,17 @@ export function renderSettingsView(container) {
     </div>
   `;
 
-  // Populate async IndexedDB diagnostics & snapshots
+  container.querySelector('#toggle-sync-strip').onchange = event => {
+    try { store.setSyncStrip(event.target.checked); }
+    catch {
+      event.target.checked = store.showSyncStrip;
+      showToast('Браузер заблокировал сохранение настройки');
+    }
+  };
+
+  store.onSnapshots = () => {
+    if (container.isConnected) loadDiagnosticsAndSnapshots(container);
+  };
   loadDiagnosticsAndSnapshots(container);
   mountSupabase(container.querySelector('#cloud'), store);
 
@@ -169,7 +190,6 @@ export function renderSettingsView(container) {
     try { await store.createManualSnapshot('Ручной снимок'); }
     catch (error) { return showToast(error.message); }
     showToast('Точка восстановления сохранена в IndexedDB');
-    loadDiagnosticsAndSnapshots(container);
   };
 
   container.querySelector('#set-add-subj').onclick = () => openAddSubjectModal();
@@ -237,11 +257,11 @@ async function loadDiagnosticsAndSnapshots(container) {
   if (!engEl || !snapMount) return;
 
   engEl.textContent = `${diag.engine} · ${diag.persisted ? 'Защищённое хранилище' : 'Локальная база активна'}`;
-  useEl.textContent = `Занято: ${diag.usageMB} МБ${diag.quotaMB ? ` из ~${diag.quotaMB} МБ` : ''} · До 15 снимков`;
+  useEl.textContent = `Занято: ${diag.usageMB} МБ${diag.quotaMB ? ` из ~${diag.quotaMB} МБ` : ''} · Автокопия каждые 3 минуты при изменениях · До 2 копий`;
 
   const snaps = await store.listSnapshots();
   if (!snaps.length) {
-    snapMount.innerHTML = `<div style="font-size:13px; color:var(--text-tertiary);">Точек восстановления для этого режима пока нет — нажмите «+ Создать снапшот».</div>`;
+    snapMount.innerHTML = `<div style="font-size:13px; color:var(--text-tertiary);">Здесь появятся две последние копии этого режима.</div>`;
     return;
   }
 
@@ -251,7 +271,6 @@ async function loadDiagnosticsAndSnapshots(container) {
     </div>
     <div style="display:flex; flex-direction:column; gap:7px;">
       ${snaps
-        .slice(0, 15)
         .map((sn) => {
           const dt = new Date(sn.createdAt).toLocaleString('ru-RU', {
             day: '2-digit',

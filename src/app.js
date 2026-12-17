@@ -51,6 +51,11 @@ class FocusStudyApp {
     warning.querySelector('span').textContent = store.localStatus;
     const strip = this.root.querySelector('.sync-strip');
     if (!strip) return;
+    const toggle = document.getElementById('toggle-sync-strip');
+    if (toggle) toggle.checked = store.showSyncStrip;
+    strip.hidden = !store.showSyncStrip && !this.waiting;
+    strip.querySelector('span').hidden = !store.showSyncStrip;
+    this.root.classList.toggle('without-sync-strip', strip.hidden);
     const message = store.dirty || store.saveFailed ? store.localStatus : store.cloudStatus || store.localStatus;
     strip.classList.toggle('warning', /ошибк|конфликт|приостанов|офлайн|нет сети/i.test(message));
     strip.querySelector('span').textContent = message.length > 65 ? 'Проверьте синхронизацию в настройках' : message;

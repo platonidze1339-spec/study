@@ -1457,7 +1457,12 @@ const STORE_WORKSPACES = 'workspaces';
 const STORE_SNAPSHOTS = 'snapshots';
 const STORE_MEDIA = 'media';
 
-const MAX_SNAPSHOTS_PER_MODE = 15;
+const MAX_SNAPSHOTS_PER_MODE = 2;
+const SNAPSHOT_INTERVAL = 3 * 60 * 1000;
+function snapshotDue(latest, revision, now) {
+  return !latest || (latest.revision !== revision &&
+    now - Date.parse(latest.createdAt) >= SNAPSHOT_INTERVAL);
+}
 
 class IndexedDbEngine {
   constructor() {
@@ -1608,55 +1613,38 @@ class IndexedDbEngine {
     });
   }
 
-  // Автоматические и ручные точки восстановления (снапшоты)
-  async createSnapshot(mode, payload, reason = 'Автосохранение') {
-    const cloned = structuredClone(payload);
+  // Reading the current revision, inserting and pruning share one transaction across tabs.
+  async updateSnapshots(mode, reason = null, automatic = false) {
     return this.enqueueWrite(async () => {
       const db = await this.open();
-      const nowIso = new Date().toISOString();
-      const snapId = `snap_${mode}_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
-
-      await new Promise((resolve, reject) => {
-        const tx = db.transaction(STORE_SNAPSHOTS, 'readwrite');
-        tx.objectStore(STORE_SNAPSHOTS).put({
-          id: snapId,
-          mode,
-          reason,
-          createdAt: nowIso,
-          subjectsCount: Array.isArray(cloned.subjects) ? cloned.subjects.length : 0,
-          notesCount: cloned.notesByTopic ? Object.keys(cloned.notesByTopic).length : 0,
-          mocksCount: Array.isArray(cloned.mockExams) ? cloned.mockExams.length : 0,
-          payload: cloned
-        });
-        tx.oncomplete = () => resolve(true);
-        tx.onabort = tx.onerror = () => reject(tx.error || new Error('Транзакция отменена'));
+      return new Promise((resolve, reject) => {
+        const tx = db.transaction([STORE_SNAPSHOTS, STORE_WORKSPACES], 'readwrite');
+        const snapshots = tx.objectStore(STORE_SNAPSHOTS);
+        const workspace = tx.objectStore(STORE_WORKSPACES).get(mode);
+        const records = snapshots.index('by_mode').getAll(mode);
+        let id = null;
+        records.onsuccess = () => {
+          const rows = records.result.sort((a,b) => b.createdAt.localeCompare(a.createdAt));
+          const current = workspace.result;
+          const revision = current?.revision ?? current?.updatedAt;
+          const now = Date.now();
+          if (reason && current && (!automatic || snapshotDue(rows[0], revision, now))) {
+            const payload = current.payload;
+            id = 'snap_' + mode + '_' + now + '_' + Math.random().toString(36).slice(2, 8);
+            const createdAt = new Date(Math.max(now, rows.length ? Date.parse(rows[0].createdAt) + 1 : 0)).toISOString();
+            snapshots.add({
+              id, mode, reason, revision, createdAt, payload,
+              subjectsCount: payload.subjects?.length || 0,
+              notesCount: Object.keys(payload.notesByTopic || {}).length,
+              mocksCount: payload.mockExams?.length || 0
+            });
+          }
+          const keep = MAX_SNAPSHOTS_PER_MODE - (id ? 1 : 0);
+          for (const row of rows.slice(keep)) snapshots.delete(row.id);
+        };
+        tx.oncomplete = () => resolve(id);
+        tx.onabort = () => reject(tx.error || new Error('Не удалось обновить снимки'));
       });
-
-      await this.pruneOldSnapshotsInner(db, mode);
-      return snapId;
-    });
-  }
-
-  async pruneOldSnapshotsInner(db, mode) {
-    const allForMode = await new Promise((resolve, reject) => {
-      const tx = db.transaction(STORE_SNAPSHOTS, 'readonly');
-      const idx = tx.objectStore(STORE_SNAPSHOTS).index('by_mode');
-      const req = idx.getAll(mode);
-      req.onsuccess = () => resolve(req.result || []);
-      tx.onabort = () => reject(tx.error || new Error('Чтение отменено'));
-      req.onerror = () => reject(req.error);
-    });
-
-    if (allForMode.length <= MAX_SNAPSHOTS_PER_MODE) return;
-    allForMode.sort((a, b) => b.createdAt.localeCompare(a.createdAt));
-    const toDelete = allForMode.slice(MAX_SNAPSHOTS_PER_MODE);
-
-    await new Promise((resolve, reject) => {
-      const tx = db.transaction(STORE_SNAPSHOTS, 'readwrite');
-      const os = tx.objectStore(STORE_SNAPSHOTS);
-      for (const item of toDelete) os.delete(item.id);
-      tx.oncomplete = () => resolve(true);
-      tx.onabort = tx.onerror = () => reject(tx.error || new Error('Транзакция отменена'));
     });
   }
 
@@ -2314,6 +2302,7 @@ const INITIAL_DATA = DEMO_DATA;
 
 
 
+const STRIP_PREFERENCE = 'focus.showSyncStrip';
 const LEGACY_LS_KEY = 'focus_ios_study_pwa_v1';
 
 class StudyStore {
@@ -2325,8 +2314,8 @@ class StudyStore {
     this.change = 0;
     this.busy = false;
     this.ready = false;
+    this.showSyncStrip = true;
     this.saveDebounceTimer = null;
-    this.editsSinceSnapshot = 0;
     this.lastSavedAt = null;
     this.idbFallbackActive = false;
   }
@@ -2337,6 +2326,14 @@ class StudyStore {
   }
 
   async load() {
+    try { this.showSyncStrip = localStorage.getItem(STRIP_PREFERENCE) !== 'false'; }
+    catch { /* Use the default if browser settings block storage. */ }
+    window.addEventListener('storage', event => {
+      if (event.key === STRIP_PREFERENCE) {
+        this.showSyncStrip = event.newValue !== 'false';
+        this.onStatus?.();
+      }
+    });
     this.requestPersistentStorage();
     this.bindLifecycleFlush();
 
@@ -2361,7 +2358,6 @@ class StudyStore {
           demoWorkspace = structuredClone(DEMO_DATA);
         }
         await idb.saveWorkspace('demo', demoWorkspace);
-        await idb.createSnapshot('demo', demoWorkspace, 'Инициализация базы IndexedDB');
       } else {
         demoWorkspace = this.mergeWithDefaults(DEMO_DATA, demoWorkspace);
       }
@@ -2385,6 +2381,10 @@ class StudyStore {
     this.report(this.idbFallbackActive ? 'Резервное хранилище · только текст' : 'На устройстве');
     if (!this.idbFallbackActive) {
       this.watchImages();
+      for (const mode of ['demo','personal']) {
+        await idb.updateSnapshots(mode).catch(error => this.report(error.message, true));
+      }
+      setInterval(() => this.autoSnapshot(), SNAPSHOT_INTERVAL);
       idb.pruneMedia().catch(error => console.warn(error));
     }
     this.ready = true;
@@ -2408,6 +2408,12 @@ class StudyStore {
     if (navigator.storage && navigator.storage.persist) {
       navigator.storage.persist().catch(() => {});
     }
+  }
+
+  setSyncStrip(visible) {
+    localStorage.setItem(STRIP_PREFERENCE, String(visible));
+    this.showSyncStrip = visible;
+    this.onStatus?.();
   }
 
   report(message, failed = false) {
@@ -2440,6 +2446,7 @@ class StudyStore {
       this.channel = new BroadcastChannel('focus-workspace-v2');
       this.channel.onmessage = ({data}) => {
         if (data === this.mode) this.refreshTab();
+        if (data?.snapshot === this.mode) this.onSnapshots?.();
       };
     }
   }
@@ -2527,11 +2534,6 @@ class StudyStore {
     this.lastSavedAt = new Date().toISOString();
     this.report(this.idbFallbackActive ? 'Резервное хранилище · только текст' : 'Сохранено на устройстве');
     this.onLocalCommit?.();
-    if (!this.idbFallbackActive && ++this.editsSinceSnapshot >= 20) {
-      this.editsSinceSnapshot = 0;
-      idb.createSnapshot(mode, this.state, 'Автоматическая контрольная точка')
-        .catch(error => this.report('Ошибка снимка. ' + error.message, true));
-    }
     return true;
   }
 
@@ -2549,7 +2551,6 @@ class StudyStore {
       this.change++;
       this.lastSavedAt = idb.savedTimes.get(target);
       this.state = this.mergeWithDefaults(target === 'personal' ? PERSONAL_EMPTY_DATA : DEMO_DATA, loaded);
-      this.editsSinceSnapshot = 0;
       this.onLocalCommit?.();
       this.notify();
       return true;
@@ -3173,9 +3174,30 @@ class StudyStore {
   }
 
   // --- Snapshots & Reliable Backup ---
+  async autoSnapshot() {
+    if (this.busy || this.idbFallbackActive) return;
+    try {
+      if (this.dirty && !await this.commitToIndexedDb()) return;
+      const mode = this.mode;
+      const id = await idb.updateSnapshots(mode, 'Автоматическая копия', true);
+      if (id) this.snapshotChanged(mode);
+    } catch (error) {
+      this.report('Ошибка снимка. ' + error.message, true);
+    }
+  }
+
+  snapshotChanged(mode) {
+    this.channel?.postMessage({snapshot:mode});
+    if (mode === this.mode) this.onSnapshots?.();
+  }
+
   async createManualSnapshot(reason = 'Ручная точка сохранения') {
     if (this.idbFallbackActive || (this.dirty && !await this.commitToIndexedDb())) throw new Error('Снимок недоступен');
-    return idb.createSnapshot(this.mode, this.state, reason);
+    const mode = this.mode;
+    const id = await idb.updateSnapshots(mode, reason);
+    if (!id) throw new Error('Снимок недоступен');
+    this.snapshotChanged(mode);
+    return id;
   }
 
   async listSnapshots() {
@@ -3226,9 +3248,9 @@ class StudyStore {
     setTimeout(() => URL.revokeObjectURL(url), 30000);
   }
 
-  async restoreCloudBackup(copy) {
+  async restoreCloudBackup(copy, manual = false) {
     if (this.mode !== 'personal') throw new Error('Включите личный режим');
-    await this.replaceWorkspace(copy, 'Перед восстановлением из Supabase', false);
+    await this.replaceWorkspace(copy, manual ? 'Перед восстановлением из Supabase' : null, false);
   }
 
   async replaceWorkspace(copy, reason, publish = true) {
@@ -3255,7 +3277,10 @@ class StudyStore {
           if (!existing) media[id] = blob;
         }
       }
-      await idb.createSnapshot(mode, this.state, reason);
+      if (reason) {
+        await idb.updateSnapshots(mode, reason);
+        this.snapshotChanged(mode);
+      }
       if (this.dirty) throw new Error('Данные изменились во время восстановления');
       await idb.saveWorkspace(mode, next, media);
       this.state = next;
@@ -3625,7 +3650,7 @@ async function syncWorkspace(choice) {
     cloudReport('Синхронизация…');
     if (incoming) {
       if (store.editing() || key !== workspaceKey(store.state)) return scheduleCloud(1500);
-      await store.restoreCloudBackup({...incoming, workspace});
+      await store.restoreCloudBackup({...incoming, workspace}, explicit || !base);
       if (!active()) return;
       workspace = structuredClone(store.state);
     }
@@ -3704,14 +3729,14 @@ function mountSupabase(root, store) {
   const history = document.createElement('div');
   root.append(history);
   async function showHistory(session) {
-    const rows = await cloudRequest('/rest/v1/study_history?select=revision,period,saved_at&order=saved_at.desc', undefined, session);
+    const rows = await cloudRequest('/rest/v1/study_history?select=revision,saved_at&order=saved_at.desc&limit=2', undefined, session);
     if (session !== cloudSession || !root.isConnected) return;
     history.textContent = rows.length ? '' : 'История появится после следующего изменения.';
     for (const row of rows) {
       const btn = document.createElement('button');
       btn.className = 'btn btn-soft btn-sm';
       btn.style.marginTop = '8px';
-      btn.textContent = (row.period === 'day' ? 'День' : 'Неделя') + ' · до ' + new Date(row.saved_at).toLocaleString('ru-RU');
+      btn.textContent = 'До ' + new Date(row.saved_at).toLocaleString('ru-RU');
       btn.onclick = async () => {
         if (!confirm('Восстановить эту версию на всех устройствах? Сначала создадим локальный снимок.')) return;
         const key = workspaceKey(store.state);
@@ -7496,12 +7521,23 @@ function renderSettingsView(container) {
         </div>
       </div>
 
+      <div class="card" style="display:flex;align-items:center;justify-content:space-between;gap:16px;margin-bottom:22px;">
+        <div>
+          <label for="toggle-sync-strip" style="font-weight:650;">Показывать статус синхронизации</label>
+          <p style="font-size:13.5px;color:var(--text-secondary);margin:5px 0 0;">Если скрыть строку над нижним меню, синхронизация продолжит работать.</p>
+        </div>
+        <label class="ios-switch">
+          <input type="checkbox" id="toggle-sync-strip" ${store.showSyncStrip ? 'checked' : ''} />
+          <span class="ios-switch-slider"></span>
+        </label>
+      </div>
+
       <section id="cloud" class="card" style="margin-bottom:22px;padding:18px 20px;"></section>
 
       <!-- IndexedDB Reliability & Snapshots Section -->
       <div class="section-header" style="margin-top:6px;">
         <h2 class="section-title">Надёжность хранения (IndexedDB)</h2>
-        <button class="section-link" id="btn-create-snap">+ Создать снапшот</button>
+        <button class="section-link" id="btn-create-snap">+ Создать копию</button>
       </div>
 
       <div class="card" style="margin-bottom:22px;">
@@ -7603,7 +7639,17 @@ function renderSettingsView(container) {
     </div>
   `;
 
-  // Populate async IndexedDB diagnostics & snapshots
+  container.querySelector('#toggle-sync-strip').onchange = event => {
+    try { store.setSyncStrip(event.target.checked); }
+    catch {
+      event.target.checked = store.showSyncStrip;
+      showToast('Браузер заблокировал сохранение настройки');
+    }
+  };
+
+  store.onSnapshots = () => {
+    if (container.isConnected) loadDiagnosticsAndSnapshots(container);
+  };
   loadDiagnosticsAndSnapshots(container);
   mountSupabase(container.querySelector('#cloud'), store);
 
@@ -7624,7 +7670,6 @@ function renderSettingsView(container) {
     try { await store.createManualSnapshot('Ручной снимок'); }
     catch (error) { return showToast(error.message); }
     showToast('Точка восстановления сохранена в IndexedDB');
-    loadDiagnosticsAndSnapshots(container);
   };
 
   container.querySelector('#set-add-subj').onclick = () => openAddSubjectModal();
@@ -7692,11 +7737,11 @@ async function loadDiagnosticsAndSnapshots(container) {
   if (!engEl || !snapMount) return;
 
   engEl.textContent = `${diag.engine} · ${diag.persisted ? 'Защищённое хранилище' : 'Локальная база активна'}`;
-  useEl.textContent = `Занято: ${diag.usageMB} МБ${diag.quotaMB ? ` из ~${diag.quotaMB} МБ` : ''} · До 15 снимков`;
+  useEl.textContent = `Занято: ${diag.usageMB} МБ${diag.quotaMB ? ` из ~${diag.quotaMB} МБ` : ''} · Автокопия каждые 3 минуты при изменениях · До 2 копий`;
 
   const snaps = await store.listSnapshots();
   if (!snaps.length) {
-    snapMount.innerHTML = `<div style="font-size:13px; color:var(--text-tertiary);">Точек восстановления для этого режима пока нет — нажмите «+ Создать снапшот».</div>`;
+    snapMount.innerHTML = `<div style="font-size:13px; color:var(--text-tertiary);">Здесь появятся две последние копии этого режима.</div>`;
     return;
   }
 
@@ -7706,7 +7751,6 @@ async function loadDiagnosticsAndSnapshots(container) {
     </div>
     <div style="display:flex; flex-direction:column; gap:7px;">
       ${snaps
-        .slice(0, 15)
         .map((sn) => {
           const dt = new Date(sn.createdAt).toLocaleString('ru-RU', {
             day: '2-digit',
@@ -7796,6 +7840,11 @@ class FocusStudyApp {
     warning.querySelector('span').textContent = store.localStatus;
     const strip = this.root.querySelector('.sync-strip');
     if (!strip) return;
+    const toggle = document.getElementById('toggle-sync-strip');
+    if (toggle) toggle.checked = store.showSyncStrip;
+    strip.hidden = !store.showSyncStrip && !this.waiting;
+    strip.querySelector('span').hidden = !store.showSyncStrip;
+    this.root.classList.toggle('without-sync-strip', strip.hidden);
     const message = store.dirty || store.saveFailed ? store.localStatus : store.cloudStatus || store.localStatus;
     strip.classList.toggle('warning', /ошибк|конфликт|приостанов|офлайн|нет сети/i.test(message));
     strip.querySelector('span').textContent = message.length > 65 ? 'Проверьте синхронизацию в настройках' : message;

@@ -1,0 +1,116 @@
+// Run against an isolated Chrome profile and a random loopback origin.
+import {spawn} from 'node:child_process';
+import {createServer} from 'node:http';
+import {readFileSync, mkdtempSync, existsSync} from 'node:fs';
+import {resolve, extname, sep} from 'node:path';
+import {tmpdir} from 'node:os';
+import {once} from 'node:events';
+
+async function exercise() {
+  const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
+  const assert = (ok, message) => { if (!ok) throw Error(message); };
+  try {
+    const {store} = await import('./src/store/db.js');
+    const {idb} = await import('./src/store/idb.js');
+    for (let i=0; i<100 && !document.querySelector('[data-nav]'); i++) await wait(100);
+    document.querySelector('[data-nav=settings]').click();
+    assert(document.querySelector('#cloud'), 'settings');
+    const toggle = document.querySelector('#toggle-sync-strip');
+    toggle.click();
+    assert(document.querySelector('.sync-strip').hidden, 'status should hide');
+    assert(await store.setAppMode('personal'), 'switch');
+    assert(!store.idbFallbackActive, 'IndexedDB');
+    assert(document.querySelector('.sync-strip').hidden, 'status after render');
+    store.report('Test failure', true);
+    assert(!document.querySelector('#save-warning').hidden, 'errors must remain visible');
+    store.report('OK');
+    document.querySelector('#toggle-sync-strip').click();
+    assert(!document.querySelector('.sync-strip').hidden, 'status should return');
+    const second = new idb.constructor();
+    const stale = await second.getWorkspace('personal');
+    store.state.profile.dailyGoalMinutes = 155;
+    store.save(true, true);
+    await idb.flush();
+    let rejected = false;
+    try { await second.saveWorkspace('personal', stale); }
+    catch (error) { rejected = error.name === 'VersionError'; }
+    assert(rejected, 'stale write was accepted');
+    await idb.saveMedia('img1', new Blob(['xyz'], {type:'image/jpeg'}));
+    store.state.notesByTopic.demo = {blocks:[{mediaId:'img1'}]};
+    await store.commitToIndexedDb();
+    const raw = await store.exportFullBackupJson();
+    assert(JSON.parse(raw).media.img1.endsWith('eHl6'), 'image export');
+    await store.resetCurrentWorkspace();
+    await store.importFullBackupJson(raw);
+    assert(store.state.profile.dailyGoalMinutes === 155, 'restore');
+    const ids = [];
+    for (let i=0; i<5; i++) ids.push(await store.createManualSnapshot());
+    const snapshots = await store.listSnapshots();
+    assert(snapshots.length === 2 && snapshots[0].id === ids[4] && snapshots[1].id === ids[3], 'rotation');
+    assert(!await idb.getSnapshotPayload(ids[2]), 'old snapshot removed');
+    for (let i=0; i<25; i++) {
+      store.state.profile.dailyGoalMinutes++;
+      await store.commitToIndexedDb();
+    }
+    await store.autoSnapshot();
+    assert((await store.listSnapshots())[0].id === ids[4], 'rapid saves throttled');
+    await navigator.serviceWorker.ready;
+    for (let i=0; i<50 && !navigator.serviceWorker.controller; i++) await wait(100);
+    assert(navigator.serviceWorker.controller, 'service worker');
+    await fetch('/offline', {method:'POST'});
+    const frame = document.createElement('iframe');
+    frame.src = './index.html';
+    document.body.append(frame);
+    for (let i=0; i<80 && !frame.contentDocument?.querySelector('[data-nav]'); i++) await wait(100);
+    assert(frame.contentDocument?.querySelector('[data-nav]'), 'offline startup');
+    await fetch('/result', {method:'POST', body:'PASS'});
+  } catch (error) {
+    await fetch('/result', {method:'POST', body:String(error.stack || error)});
+  }
+}
+
+const root = resolve(process.argv[2] || 'pages-build');
+const types = {'.js':'text/javascript','.html':'text/html','.css':'text/css','.svg':'image/svg+xml'};
+const report = Promise.withResolvers();
+let offline = false;
+const server = createServer((req,res) => {
+  if (req.url === '/result') {
+    let result = '';
+    req.on('data', chunk => { result += chunk; });
+    req.on('end', () => { res.end(); report.resolve(result); });
+    return;
+  }
+  if (req.url === '/offline') { offline = true; res.end(); return; }
+  const file = resolve(root, req.url === '/test' ? 'index.html' : req.url.slice(1));
+  if (offline || !file.startsWith(root + sep) || !existsSync(file)) {
+    res.writeHead(503);
+    res.end();
+    return;
+  }
+  let body = readFileSync(file);
+  if (req.url === '/test') {
+    body = body.toString().replace('</body>', '<script type="module">(' + exercise.toString() + ')()</script></body>');
+  }
+  res.setHeader('content-type', types[extname(file)] || 'application/octet-stream');
+  res.end(body);
+});
+server.listen(0,'127.0.0.1');
+await once(server,'listening');
+const chrome = spawn(process.env.CHROME_PATH || 'C:/Program Files/Google/Chrome/Application/chrome.exe', [
+  '--headless','--disable-gpu','--no-first-run','--no-default-browser-check',
+  '--user-data-dir=' + mkdtempSync(resolve(tmpdir(),'focus-test-')),
+  'http://127.0.0.1:' + server.address().port + '/test'
+], {windowsHide:true,stdio:'ignore'});
+chrome.once('error', report.reject);
+chrome.once('exit', code => report.reject(new Error('Chrome exited: ' + code)));
+const timer = setTimeout(() => report.reject(new Error('Browser test timed out')),45000);
+try {
+  const result = await report.promise;
+  if (result !== 'PASS') throw new Error(result);
+  console.log('PASS: Chrome, IndexedDB, concurrent writes, media, snapshots, offline startup');
+} finally {
+  clearTimeout(timer);
+  chrome.kill();
+  server.close();
+  server.closeAllConnections();
+}

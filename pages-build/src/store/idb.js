@@ -7,7 +7,13 @@ const STORE_WORKSPACES = 'workspaces';
 const STORE_SNAPSHOTS = 'snapshots';
 const STORE_MEDIA = 'media';
 
-const MAX_SNAPSHOTS_PER_MODE = 15;
+const MAX_SNAPSHOTS_PER_MODE = 2;
+export const SNAPSHOT_INTERVAL = 3 * 60 * 1000;
+
+export function snapshotDue(latest, revision, now) {
+  return !latest || (latest.revision !== revision &&
+    now - Date.parse(latest.createdAt) >= SNAPSHOT_INTERVAL);
+}
 
 class IndexedDbEngine {
   constructor() {
@@ -158,55 +164,38 @@ class IndexedDbEngine {
     });
   }
 
-  // Автоматические и ручные точки восстановления (снапшоты)
-  async createSnapshot(mode, payload, reason = 'Автосохранение') {
-    const cloned = structuredClone(payload);
+  // Reading the current revision, inserting and pruning share one transaction across tabs.
+  async updateSnapshots(mode, reason = null, automatic = false) {
     return this.enqueueWrite(async () => {
       const db = await this.open();
-      const nowIso = new Date().toISOString();
-      const snapId = `snap_${mode}_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
-
-      await new Promise((resolve, reject) => {
-        const tx = db.transaction(STORE_SNAPSHOTS, 'readwrite');
-        tx.objectStore(STORE_SNAPSHOTS).put({
-          id: snapId,
-          mode,
-          reason,
-          createdAt: nowIso,
-          subjectsCount: Array.isArray(cloned.subjects) ? cloned.subjects.length : 0,
-          notesCount: cloned.notesByTopic ? Object.keys(cloned.notesByTopic).length : 0,
-          mocksCount: Array.isArray(cloned.mockExams) ? cloned.mockExams.length : 0,
-          payload: cloned
-        });
-        tx.oncomplete = () => resolve(true);
-        tx.onabort = tx.onerror = () => reject(tx.error || new Error('Транзакция отменена'));
+      return new Promise((resolve, reject) => {
+        const tx = db.transaction([STORE_SNAPSHOTS, STORE_WORKSPACES], 'readwrite');
+        const snapshots = tx.objectStore(STORE_SNAPSHOTS);
+        const workspace = tx.objectStore(STORE_WORKSPACES).get(mode);
+        const records = snapshots.index('by_mode').getAll(mode);
+        let id = null;
+        records.onsuccess = () => {
+          const rows = records.result.sort((a,b) => b.createdAt.localeCompare(a.createdAt));
+          const current = workspace.result;
+          const revision = current?.revision ?? current?.updatedAt;
+          const now = Date.now();
+          if (reason && current && (!automatic || snapshotDue(rows[0], revision, now))) {
+            const payload = current.payload;
+            id = 'snap_' + mode + '_' + now + '_' + Math.random().toString(36).slice(2, 8);
+            const createdAt = new Date(Math.max(now, rows.length ? Date.parse(rows[0].createdAt) + 1 : 0)).toISOString();
+            snapshots.add({
+              id, mode, reason, revision, createdAt, payload,
+              subjectsCount: payload.subjects?.length || 0,
+              notesCount: Object.keys(payload.notesByTopic || {}).length,
+              mocksCount: payload.mockExams?.length || 0
+            });
+          }
+          const keep = MAX_SNAPSHOTS_PER_MODE - (id ? 1 : 0);
+          for (const row of rows.slice(keep)) snapshots.delete(row.id);
+        };
+        tx.oncomplete = () => resolve(id);
+        tx.onabort = () => reject(tx.error || new Error('Не удалось обновить снимки'));
       });
-
-      await this.pruneOldSnapshotsInner(db, mode);
-      return snapId;
-    });
-  }
-
-  async pruneOldSnapshotsInner(db, mode) {
-    const allForMode = await new Promise((resolve, reject) => {
-      const tx = db.transaction(STORE_SNAPSHOTS, 'readonly');
-      const idx = tx.objectStore(STORE_SNAPSHOTS).index('by_mode');
-      const req = idx.getAll(mode);
-      req.onsuccess = () => resolve(req.result || []);
-      tx.onabort = () => reject(tx.error || new Error('Чтение отменено'));
-      req.onerror = () => reject(req.error);
-    });
-
-    if (allForMode.length <= MAX_SNAPSHOTS_PER_MODE) return;
-    allForMode.sort((a, b) => b.createdAt.localeCompare(a.createdAt));
-    const toDelete = allForMode.slice(MAX_SNAPSHOTS_PER_MODE);
-
-    await new Promise((resolve, reject) => {
-      const tx = db.transaction(STORE_SNAPSHOTS, 'readwrite');
-      const os = tx.objectStore(STORE_SNAPSHOTS);
-      for (const item of toDelete) os.delete(item.id);
-      tx.oncomplete = () => resolve(true);
-      tx.onabort = tx.onerror = () => reject(tx.error || new Error('Транзакция отменена'));
     });
   }
 
