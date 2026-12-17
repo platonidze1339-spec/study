@@ -1,4 +1,5 @@
 import { store } from '../store/db.js';
+import { updateNoteViewport } from './noteViewport.js';
 import { ICONS, escapeHtml, openModal, showToast, uid } from '../utils/helpers.js';
 import { latexToMathML } from '../utils/math.js';
 import {
@@ -22,6 +23,14 @@ const FORMULA_SNIPPETS = [
   { label: 'Система', tex: '\\begin{cases} x + y = 1 \\\\ x - y = 0 \\end{cases}' },
   { label: 'Триг / π', tex: '\\pm\\frac{\\pi}{3} + 2\\pi k, \\; k \\in \\mathbb{Z}' },
   { label: 'Логарифм', tex: '\\log_{2}(x + 1) \\ge 3' }
+];
+
+const NOTE_BLOCK_TOOLS = [
+  ['h2', 'Раздел', 'H₂'],
+  ['p', 'Абзац', '¶'],
+  ['check', 'Чек-лист', ICONS.check],
+  ['spoiler', 'Спойлер', ICONS.layers],
+  ['formula', 'Формула', '∑']
 ];
 
 export function renderTopicNotesEditor(mount, subject, topic) {
@@ -63,6 +72,7 @@ export function renderTopicNotesEditor(mount, subject, topic) {
       </div>
     `;
 
+    updateNoteViewport(mount.closest('#view-root'));
     mount.querySelector('#btn-init-note').onclick = () => {
       store.ensureTopicNote(topic.id, topic.title);
       renderTopicNotesEditor(mount, subject, topic);
@@ -102,6 +112,8 @@ export function renderTopicNotesEditor(mount, subject, topic) {
   };
 
   const redraw = (focusBlockId = null) => {
+    const scrollPositions = Array.from(mount.querySelectorAll('.editor-toolbar, .toolbar-row'),
+      bar => [bar.scrollLeft, bar.scrollTop]);
     mount.innerHTML = `
       <div style="display:flex; align-items:center; justify-content:space-between; gap:8px; margin-bottom:10px; flex-wrap:wrap;">
         <span style="font-size:12.5px; color:var(--text-secondary);">
@@ -119,15 +131,14 @@ export function renderTopicNotesEditor(mount, subject, topic) {
         </div>
       </div>
 
-      <div class="editor-shell" id="editor-paste-zone">
-        <!-- Sticky Multi-Row Formatting Bar -->
-        <div class="editor-toolbar">
+      <div class="editor-shell${store.sideNoteTools ? ' editor-side' : ''}" id="editor-paste-zone">
+        <div class="editor-toolbar" role="group" aria-label="Инструменты конспекта">
           <div class="toolbar-row">
-            <button type="button" class="tool-btn" data-add-block="h2">+ Раздел</button>
-            <button type="button" class="tool-btn" data-add-block="p">+ Абзац</button>
-            <button type="button" class="tool-btn" data-add-block="check">+ Чек-лист</button>
-            <button type="button" class="tool-btn" data-add-block="spoiler">+ Спойлер</button>
-            <button type="button" class="tool-btn" data-add-block="formula">+ Формула</button>
+            ${NOTE_BLOCK_TOOLS.map(([type, label, icon]) => `
+              <button type="button" class="tool-btn" data-add-block="${type}" aria-label="Добавить блок «${label}»">
+                <span class="rail-symbol" aria-hidden="true">${icon}</span>
+                <span><span class="toolbar-plus">+ </span>${label}</span>
+              </button>`).join('')}
             <button type="button" class="tool-btn" data-add-block="table">
               <span style="width:13px;height:13px;display:inline-flex;">${ICONS.table}</span>
               <span>Таблица</span>
@@ -159,14 +170,15 @@ export function renderTopicNotesEditor(mount, subject, topic) {
 
           <!-- Row 2: Whole-Paragraph Highlighting -->
           <div class="toolbar-row">
-            <span style="font-size:11.5px; font-weight:600; color:var(--text-secondary); white-space:nowrap; margin-right:2px;">
-              Абзац целиком:
+            <span class="toolbar-heading">
+              Абзац<span> целиком</span>
             </span>
             ${PARAGRAPH_HIGHLIGHTS.map(
               (hl) => `
-              <button type="button" class="tool-btn" data-para-hl="${hl.key}" data-para-badge="${hl.badge}">
+              <button type="button" class="tool-btn" data-para-hl="${hl.key}" data-para-badge="${hl.badge}" title="${hl.label}" aria-label="Абзац — ${hl.label}">
                 <span class="callout-dot" style="background:${hl.dot};"></span>
-                <span>${hl.label}</span>
+                <span class="toolbar-full-label">${hl.label}</span>
+                <span class="rail-label">${hl.key === 'amber' ? 'Термин' : hl.label.split(' / ')[0]}</span>
               </button>
             `
             ).join('')}
@@ -178,13 +190,17 @@ export function renderTopicNotesEditor(mount, subject, topic) {
           ${blocks.map((b) => renderBlockHtml(b, editingFormulaId)).join('')}
         </div>
 
-        <div style="padding:10px 20px 16px; border-top:1px solid var(--border-hairline); display:flex; align-items:center; justify-content:space-between; font-size:12px; color:var(--text-tertiary);">
+        <div class="editor-footer">
           <span>IndexedDB автосохранение · Блоков: ${blocks.length}</span>
           <button type="button" style="color:var(--ios-red); font-size:12.5px; font-weight:500;" id="btn-clear-note">Очистить конспект темы</button>
         </div>
       </div>
     `;
 
+    updateNoteViewport(mount.closest('#view-root'));
+    mount.querySelectorAll('.editor-toolbar, .toolbar-row').forEach((bar, i) => {
+      if (scrollPositions[i]) bar.scrollTo(...scrollPositions[i]);
+    });
     bindEditorEvents(focusBlockId);
   };
 
@@ -211,6 +227,9 @@ export function renderTopicNotesEditor(mount, subject, topic) {
     });
 
     mount.querySelectorAll('button.tool-btn').forEach((btn) => {
+      btn.addEventListener('pointerdown', (e) => {
+        if (e.pointerType === 'touch') e.preventDefault();
+      });
       btn.addEventListener('mousedown', (e) => e.preventDefault());
     });
 

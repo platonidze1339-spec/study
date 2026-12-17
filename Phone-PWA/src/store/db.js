@@ -11,6 +11,7 @@ import {
 import { CODE_TESTS } from '../../content/tests/manifest.js';
 
 const STRIP_PREFERENCE = 'focus.showSyncStrip';
+const NOTE_TOOLS_PREFERENCE = 'focus.sideNoteTools';
 const LEGACY_LS_KEY = 'focus_ios_study_pwa_v1';
 
 class StudyStore {
@@ -23,6 +24,7 @@ class StudyStore {
     this.busy = false;
     this.ready = false;
     this.showSyncStrip = true;
+    this.sideNoteTools = false;
     this.saveDebounceTimer = null;
     this.lastSavedAt = null;
     this.idbFallbackActive = false;
@@ -34,11 +36,17 @@ class StudyStore {
   }
 
   async load() {
-    try { this.showSyncStrip = localStorage.getItem(STRIP_PREFERENCE) !== 'false'; }
+    try {
+      this.showSyncStrip = localStorage.getItem(STRIP_PREFERENCE) !== 'false';
+      this.sideNoteTools = localStorage.getItem(NOTE_TOOLS_PREFERENCE) === 'true';
+    }
     catch { /* Use the default if browser settings block storage. */ }
     window.addEventListener('storage', event => {
       if (event.key === STRIP_PREFERENCE) {
         this.showSyncStrip = event.newValue !== 'false';
+        this.onStatus?.();
+      } else if (event.key === NOTE_TOOLS_PREFERENCE) {
+        this.sideNoteTools = event.newValue === 'true';
         this.onStatus?.();
       }
     });
@@ -121,6 +129,12 @@ class StudyStore {
   setSyncStrip(visible) {
     localStorage.setItem(STRIP_PREFERENCE, String(visible));
     this.showSyncStrip = visible;
+    this.onStatus?.();
+  }
+
+  setSideNoteTools(enabled) {
+    localStorage.setItem(NOTE_TOOLS_PREFERENCE, String(enabled));
+    this.sideNoteTools = enabled;
     this.onStatus?.();
   }
 

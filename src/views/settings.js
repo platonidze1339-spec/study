@@ -41,6 +41,17 @@ export function renderSettingsView(container) {
         </div>
       </div>
 
+      <div class="card" style="display:flex;align-items:center;justify-content:space-between;gap:16px;margin-bottom:12px;">
+        <div>
+          <label for="toggle-side-note-tools" style="font-weight:650;">Боковая панель конспекта</label>
+          <p id="side-note-tools-hint" style="font-size:13.5px;color:var(--text-secondary);margin:5px 0 0;">Инструменты будут справа от текста. Листай панель вверх и вниз, чтобы увидеть все кнопки.</p>
+        </div>
+        <label class="ios-switch">
+          <input type="checkbox" id="toggle-side-note-tools" aria-describedby="side-note-tools-hint" ${store.sideNoteTools ? 'checked' : ''} />
+          <span class="ios-switch-slider"></span>
+        </label>
+      </div>
+
       <div class="card" style="display:flex;align-items:center;justify-content:space-between;gap:16px;margin-bottom:22px;">
         <div>
           <label for="toggle-sync-strip" style="font-weight:650;">Показывать статус синхронизации</label>
@@ -158,6 +169,14 @@ export function renderSettingsView(container) {
       </div>
     </div>
   `;
+
+  container.querySelector('#toggle-side-note-tools').onchange = event => {
+    try { store.setSideNoteTools(event.target.checked); }
+    catch {
+      event.target.checked = store.sideNoteTools;
+      showToast('Браузер заблокировал сохранение настройки');
+    }
+  };
 
   container.querySelector('#toggle-sync-strip').onchange = event => {
     try { store.setSyncStrip(event.target.checked); }

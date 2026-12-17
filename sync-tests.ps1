@@ -47,6 +47,7 @@ $moduleOrder = @(
   'src\store\db.js',
   'src\store\merge.js',
   'src\store\supabase.js',
+  'src\views\noteViewport.js',
   'src\views\editor.js',
   'src\views\tests.js',
   'src\views\home.js',

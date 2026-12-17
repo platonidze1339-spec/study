@@ -2303,6 +2303,7 @@ const INITIAL_DATA = DEMO_DATA;
 
 
 const STRIP_PREFERENCE = 'focus.showSyncStrip';
+const NOTE_TOOLS_PREFERENCE = 'focus.sideNoteTools';
 const LEGACY_LS_KEY = 'focus_ios_study_pwa_v1';
 
 class StudyStore {
@@ -2315,6 +2316,7 @@ class StudyStore {
     this.busy = false;
     this.ready = false;
     this.showSyncStrip = true;
+    this.sideNoteTools = false;
     this.saveDebounceTimer = null;
     this.lastSavedAt = null;
     this.idbFallbackActive = false;
@@ -2326,11 +2328,17 @@ class StudyStore {
   }
 
   async load() {
-    try { this.showSyncStrip = localStorage.getItem(STRIP_PREFERENCE) !== 'false'; }
+    try {
+      this.showSyncStrip = localStorage.getItem(STRIP_PREFERENCE) !== 'false';
+      this.sideNoteTools = localStorage.getItem(NOTE_TOOLS_PREFERENCE) === 'true';
+    }
     catch { /* Use the default if browser settings block storage. */ }
     window.addEventListener('storage', event => {
       if (event.key === STRIP_PREFERENCE) {
         this.showSyncStrip = event.newValue !== 'false';
+        this.onStatus?.();
+      } else if (event.key === NOTE_TOOLS_PREFERENCE) {
+        this.sideNoteTools = event.newValue === 'true';
         this.onStatus?.();
       }
     });
@@ -2413,6 +2421,12 @@ class StudyStore {
   setSyncStrip(visible) {
     localStorage.setItem(STRIP_PREFERENCE, String(visible));
     this.showSyncStrip = visible;
+    this.onStatus?.();
+  }
+
+  setSideNoteTools(enabled) {
+    localStorage.setItem(NOTE_TOOLS_PREFERENCE, String(enabled));
+    this.sideNoteTools = enabled;
     this.onStatus?.();
   }
 
@@ -3831,7 +3845,76 @@ function mountSupabase(root, store) {
 }
 
 
+// --- src\views\noteViewport.js ---
+
+// iOS can pan the visual viewport without scrolling the layout viewport.
+// Sticky positions and DOM rectangles are relative to the latter.
+function updateNoteViewport(view, reveal = false) {
+  const editor = view?.querySelector('#editor-paste-zone');
+  if (!editor) {
+    view?.classList.remove('notes-view', 'notes-keyboard', 'notes-compact');
+    return;
+  }
+
+  const viewport = window.visualViewport;
+  const top = Math.max(0, Math.round(viewport?.offsetTop || 0));
+  const height = Math.round(viewport?.height || window.innerHeight);
+  const header = view.querySelector('.ios-topbar');
+  const dock = view.parentElement.querySelector('.ios-tabbar');
+  const field = document.activeElement;
+  const editing = editor.contains(field) && field.matches('[contenteditable], [data-formula-input]');
+  const keyboard = editing && window.innerHeight - height > 90;
+
+  view.classList.add('notes-view');
+  view.classList.toggle('notes-keyboard', keyboard);
+  view.classList.toggle('notes-compact', height < 320);
+  view.style.setProperty('--notes-pan', top + 'px');
+  view.style.setProperty('--notes-height', height + 'px');
+  view.style.setProperty('--notes-header', (header?.offsetHeight || 0) + 'px');
+  view.style.setProperty('--notes-dock', (keyboard ? 0 : dock?.offsetHeight || 0) + 'px');
+
+  if (!editing || !reveal || document.hidden) return;
+  const toolbar = editor.querySelector('.editor-toolbar');
+  const lastBar = editor.classList.contains('editor-side') ? header : toolbar;
+  const above = Math.max(top, lastBar?.getBoundingClientRect().bottom || top) + 10;
+  const below = Math.min(top + height, keyboard ? Infinity : dock?.getBoundingClientRect().top ?? Infinity) - 14;
+  const selection = window.getSelection();
+  let caret;
+  if (field.isContentEditable && selection?.rangeCount && field.contains(selection.focusNode)) {
+    if (!selection.isCollapsed) return;
+    caret = selection.getRangeAt(0).getBoundingClientRect();
+  }
+  if (!caret?.height) caret = field.getBoundingClientRect();
+  if (caret.height > below - above) return;
+  const dy = caret.top < above ? caret.top - above : Math.max(0, caret.bottom - below);
+  if (Math.abs(dy) >= 1) window.scrollBy({top: dy, behavior: 'instant'});
+}
+function watchNoteViewport(root) {
+  let frame = 0;
+  let reveal = false;
+  const queue = (showCaret = false) => {
+    reveal ||= showCaret;
+    if (frame) return;
+    frame = requestAnimationFrame(() => {
+      frame = 0;
+      updateNoteViewport(root.querySelector('#view-root'), reveal);
+      reveal = false;
+    });
+  };
+  // Keep the bars in place while panning, without pulling the reader back to the caret.
+  window.visualViewport?.addEventListener('scroll', () => queue(), {passive:true});
+  window.visualViewport?.addEventListener('resize', () => queue(true));
+  window.addEventListener('resize', () => queue(true));
+  for (const event of ['focusin', 'input', 'focusout']) {
+    root.addEventListener(event, e => {
+      if (e.target.closest('#editor-canvas')) queue(event !== 'focusout');
+    });
+  }
+}
+
+
 // --- src\views\editor.js ---
+
 
 
 
@@ -3853,6 +3936,14 @@ const FORMULA_SNIPPETS = [
   { label: 'Система', tex: '\\begin{cases} x + y = 1 \\\\ x - y = 0 \\end{cases}' },
   { label: 'Триг / π', tex: '\\pm\\frac{\\pi}{3} + 2\\pi k, \\; k \\in \\mathbb{Z}' },
   { label: 'Логарифм', tex: '\\log_{2}(x + 1) \\ge 3' }
+];
+
+const NOTE_BLOCK_TOOLS = [
+  ['h2', 'Раздел', 'H₂'],
+  ['p', 'Абзац', '¶'],
+  ['check', 'Чек-лист', ICONS.check],
+  ['spoiler', 'Спойлер', ICONS.layers],
+  ['formula', 'Формула', '∑']
 ];
 function renderTopicNotesEditor(mount, subject, topic) {
   let note = store.getTopicNote(topic.id);
@@ -3893,6 +3984,7 @@ function renderTopicNotesEditor(mount, subject, topic) {
       </div>
     `;
 
+    updateNoteViewport(mount.closest('#view-root'));
     mount.querySelector('#btn-init-note').onclick = () => {
       store.ensureTopicNote(topic.id, topic.title);
       renderTopicNotesEditor(mount, subject, topic);
@@ -3932,6 +4024,8 @@ function renderTopicNotesEditor(mount, subject, topic) {
   };
 
   const redraw = (focusBlockId = null) => {
+    const scrollPositions = Array.from(mount.querySelectorAll('.editor-toolbar, .toolbar-row'),
+      bar => [bar.scrollLeft, bar.scrollTop]);
     mount.innerHTML = `
       <div style="display:flex; align-items:center; justify-content:space-between; gap:8px; margin-bottom:10px; flex-wrap:wrap;">
         <span style="font-size:12.5px; color:var(--text-secondary);">
@@ -3949,15 +4043,14 @@ function renderTopicNotesEditor(mount, subject, topic) {
         </div>
       </div>
 
-      <div class="editor-shell" id="editor-paste-zone">
-        <!-- Sticky Multi-Row Formatting Bar -->
-        <div class="editor-toolbar">
+      <div class="editor-shell${store.sideNoteTools ? ' editor-side' : ''}" id="editor-paste-zone">
+        <div class="editor-toolbar" role="group" aria-label="Инструменты конспекта">
           <div class="toolbar-row">
-            <button type="button" class="tool-btn" data-add-block="h2">+ Раздел</button>
-            <button type="button" class="tool-btn" data-add-block="p">+ Абзац</button>
-            <button type="button" class="tool-btn" data-add-block="check">+ Чек-лист</button>
-            <button type="button" class="tool-btn" data-add-block="spoiler">+ Спойлер</button>
-            <button type="button" class="tool-btn" data-add-block="formula">+ Формула</button>
+            ${NOTE_BLOCK_TOOLS.map(([type, label, icon]) => `
+              <button type="button" class="tool-btn" data-add-block="${type}" aria-label="Добавить блок «${label}»">
+                <span class="rail-symbol" aria-hidden="true">${icon}</span>
+                <span><span class="toolbar-plus">+ </span>${label}</span>
+              </button>`).join('')}
             <button type="button" class="tool-btn" data-add-block="table">
               <span style="width:13px;height:13px;display:inline-flex;">${ICONS.table}</span>
               <span>Таблица</span>
@@ -3989,14 +4082,15 @@ function renderTopicNotesEditor(mount, subject, topic) {
 
           <!-- Row 2: Whole-Paragraph Highlighting -->
           <div class="toolbar-row">
-            <span style="font-size:11.5px; font-weight:600; color:var(--text-secondary); white-space:nowrap; margin-right:2px;">
-              Абзац целиком:
+            <span class="toolbar-heading">
+              Абзац<span> целиком</span>
             </span>
             ${PARAGRAPH_HIGHLIGHTS.map(
               (hl) => `
-              <button type="button" class="tool-btn" data-para-hl="${hl.key}" data-para-badge="${hl.badge}">
+              <button type="button" class="tool-btn" data-para-hl="${hl.key}" data-para-badge="${hl.badge}" title="${hl.label}" aria-label="Абзац — ${hl.label}">
                 <span class="callout-dot" style="background:${hl.dot};"></span>
-                <span>${hl.label}</span>
+                <span class="toolbar-full-label">${hl.label}</span>
+                <span class="rail-label">${hl.key === 'amber' ? 'Термин' : hl.label.split(' / ')[0]}</span>
               </button>
             `
             ).join('')}
@@ -4008,13 +4102,17 @@ function renderTopicNotesEditor(mount, subject, topic) {
           ${blocks.map((b) => renderBlockHtml(b, editingFormulaId)).join('')}
         </div>
 
-        <div style="padding:10px 20px 16px; border-top:1px solid var(--border-hairline); display:flex; align-items:center; justify-content:space-between; font-size:12px; color:var(--text-tertiary);">
+        <div class="editor-footer">
           <span>IndexedDB автосохранение · Блоков: ${blocks.length}</span>
           <button type="button" style="color:var(--ios-red); font-size:12.5px; font-weight:500;" id="btn-clear-note">Очистить конспект темы</button>
         </div>
       </div>
     `;
 
+    updateNoteViewport(mount.closest('#view-root'));
+    mount.querySelectorAll('.editor-toolbar, .toolbar-row').forEach((bar, i) => {
+      if (scrollPositions[i]) bar.scrollTo(...scrollPositions[i]);
+    });
     bindEditorEvents(focusBlockId);
   };
 
@@ -4041,6 +4139,9 @@ function renderTopicNotesEditor(mount, subject, topic) {
     });
 
     mount.querySelectorAll('button.tool-btn').forEach((btn) => {
+      btn.addEventListener('pointerdown', (e) => {
+        if (e.pointerType === 'touch') e.preventDefault();
+      });
       btn.addEventListener('mousedown', (e) => e.preventDefault());
     });
 
@@ -7564,6 +7665,17 @@ function renderSettingsView(container) {
         </div>
       </div>
 
+      <div class="card" style="display:flex;align-items:center;justify-content:space-between;gap:16px;margin-bottom:12px;">
+        <div>
+          <label for="toggle-side-note-tools" style="font-weight:650;">Боковая панель конспекта</label>
+          <p id="side-note-tools-hint" style="font-size:13.5px;color:var(--text-secondary);margin:5px 0 0;">Инструменты будут справа от текста. Листай панель вверх и вниз, чтобы увидеть все кнопки.</p>
+        </div>
+        <label class="ios-switch">
+          <input type="checkbox" id="toggle-side-note-tools" aria-describedby="side-note-tools-hint" ${store.sideNoteTools ? 'checked' : ''} />
+          <span class="ios-switch-slider"></span>
+        </label>
+      </div>
+
       <div class="card" style="display:flex;align-items:center;justify-content:space-between;gap:16px;margin-bottom:22px;">
         <div>
           <label for="toggle-sync-strip" style="font-weight:650;">Показывать статус синхронизации</label>
@@ -7681,6 +7793,14 @@ function renderSettingsView(container) {
       </div>
     </div>
   `;
+
+  container.querySelector('#toggle-side-note-tools').onchange = event => {
+    try { store.setSideNoteTools(event.target.checked); }
+    catch {
+      event.target.checked = store.sideNoteTools;
+      showToast('Браузер заблокировал сохранение настройки');
+    }
+  };
 
   container.querySelector('#toggle-sync-strip').onchange = event => {
     try { store.setSyncStrip(event.target.checked); }
@@ -7840,6 +7960,7 @@ async function loadDiagnosticsAndSnapshots(container) {
 
 
 
+
 class FocusStudyApp {
   constructor() {
     this.root = document.getElementById('app');
@@ -7866,6 +7987,7 @@ class FocusStudyApp {
 
   async boot() {
     await store.init();
+    watchNoteViewport(this.root);
     store.onStatus = () => this.updateStatus();
     document.getElementById('retry-save').onclick = () => store.commitToIndexedDb();
     document.getElementById('rescue-json').onclick = () => store.downloadBackup().catch(e => showToast(e.message));
@@ -7885,6 +8007,10 @@ class FocusStudyApp {
     if (!strip) return;
     const toggle = document.getElementById('toggle-sync-strip');
     if (toggle) toggle.checked = store.showSyncStrip;
+    const sideToggle = document.getElementById('toggle-side-note-tools');
+    if (sideToggle) sideToggle.checked = store.sideNoteTools;
+    const editor = this.root.querySelector('#editor-paste-zone');
+    if (editor) editor.classList.toggle('editor-side', store.sideNoteTools);
     strip.hidden = !store.showSyncStrip && !this.waiting;
     strip.querySelector('span').hidden = !store.showSyncStrip;
     this.root.classList.toggle('without-sync-strip', strip.hidden);

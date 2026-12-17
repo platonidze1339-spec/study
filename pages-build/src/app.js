@@ -5,6 +5,7 @@ import { renderSubjectView } from './views/subject.js';
 import { renderMocksView } from './views/mocks.js';
 import { renderScheduleView } from './views/schedule.js';
 import { renderSettingsView } from './views/settings.js';
+import { watchNoteViewport } from './views/noteViewport.js';
 
 import { startCloud } from './store/supabase.js';
 
@@ -34,6 +35,7 @@ class FocusStudyApp {
 
   async boot() {
     await store.init();
+    watchNoteViewport(this.root);
     store.onStatus = () => this.updateStatus();
     document.getElementById('retry-save').onclick = () => store.commitToIndexedDb();
     document.getElementById('rescue-json').onclick = () => store.downloadBackup().catch(e => showToast(e.message));
@@ -53,6 +55,10 @@ class FocusStudyApp {
     if (!strip) return;
     const toggle = document.getElementById('toggle-sync-strip');
     if (toggle) toggle.checked = store.showSyncStrip;
+    const sideToggle = document.getElementById('toggle-side-note-tools');
+    if (sideToggle) sideToggle.checked = store.sideNoteTools;
+    const editor = this.root.querySelector('#editor-paste-zone');
+    if (editor) editor.classList.toggle('editor-side', store.sideNoteTools);
     strip.hidden = !store.showSyncStrip && !this.waiting;
     strip.querySelector('span').hidden = !store.showSyncStrip;
     this.root.classList.toggle('without-sync-strip', strip.hidden);
