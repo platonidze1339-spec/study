@@ -1,6 +1,20 @@
-// iOS can pan the visual viewport without scrolling the layout viewport.
-// Sticky positions and DOM rectangles are relative to the latter.
-export function updateNoteViewport(view, reveal = false) {
+// iOS may pan the visual viewport when the keyboard opens. Move only the
+// sticky bars. Scrolling to a focused field here would undo a manual swipe.
+function setNotePixels(view, name, value) {
+  const pixels = value + 'px';
+  if (view.style.getPropertyValue(name) !== pixels) view.style.setProperty(name, pixels);
+}
+
+function updateNotePan(view) {
+  const viewport = window.visualViewport;
+  // Ignore bounce beyond the layout viewport at the ends of the page.
+  const top = viewport?.offsetTop > 0
+    ? Math.min(viewport.offsetTop, Math.max(0, window.innerHeight - viewport.height))
+    : 0;
+  setNotePixels(view, '--notes-pan', Math.round(top));
+}
+
+export function updateNoteViewport(view) {
   const editor = view?.querySelector('#editor-paste-zone');
   if (!editor) {
     view?.classList.remove('notes-view', 'notes-keyboard', 'notes-compact');
@@ -8,58 +22,56 @@ export function updateNoteViewport(view, reveal = false) {
   }
 
   const viewport = window.visualViewport;
-  const top = Math.max(0, Math.round(viewport?.offsetTop || 0));
   const height = Math.round(viewport?.height || window.innerHeight);
-  const header = view.querySelector('.ios-topbar');
-  const dock = view.parentElement.querySelector('.ios-tabbar');
   const field = document.activeElement;
   const editing = editor.contains(field) && field.matches('[contenteditable], [data-formula-input]');
-  const keyboard = editing && window.innerHeight - height > 90;
+  // Browser chrome and pinch zoom can also shrink the visual viewport.
+  const lostHeight = window.innerHeight - height * (viewport?.scale || 1);
+  const keyboard = editing && lostHeight > (view.classList.contains('notes-keyboard') ? 90 : 120);
+  const compact = height < (view.classList.contains('notes-compact') ? 336 : 320);
 
-  view.classList.add('notes-view');
+  if (!view.classList.contains('notes-view')) view.classList.add('notes-view');
   view.classList.toggle('notes-keyboard', keyboard);
-  view.classList.toggle('notes-compact', height < 320);
-  view.style.setProperty('--notes-pan', top + 'px');
-  view.style.setProperty('--notes-height', height + 'px');
-  view.style.setProperty('--notes-header', (header?.offsetHeight || 0) + 'px');
-  view.style.setProperty('--notes-dock', (keyboard ? 0 : dock?.offsetHeight || 0) + 'px');
+  view.classList.toggle('notes-compact', compact);
 
-  if (!editing || !reveal || document.hidden) return;
-  const toolbar = editor.querySelector('.editor-toolbar');
-  const lastBar = editor.classList.contains('editor-side') ? header : toolbar;
-  const above = Math.max(top, lastBar?.getBoundingClientRect().bottom || top) + 10;
-  const below = Math.min(top + height, keyboard ? Infinity : dock?.getBoundingClientRect().top ?? Infinity) - 14;
-  const selection = window.getSelection();
-  let caret;
-  if (field.isContentEditable && selection?.rangeCount && field.contains(selection.focusNode)) {
-    if (!selection.isCollapsed) return;
-    caret = selection.getRangeAt(0).getBoundingClientRect();
+  const header = view.querySelector('.ios-topbar');
+  const dock = view.parentElement.querySelector('.ios-tabbar');
+  const headerHeight = header?.offsetHeight || 0;
+  const dockHeight = keyboard ? 0 : (dock?.offsetHeight || 0);
+  setNotePixels(view, '--notes-header', headerHeight);
+  setNotePixels(view, '--notes-dock', dockHeight);
+  setNotePixels(view, '--notes-height', height);
+  updateNotePan(view);
+
+  if (editor.classList.contains('editor-side')) {
+    // At either end of the tool list let the swipe continue on the page.
+    const rail = editor.querySelector('.editor-toolbar');
+    if (rail && rail.style.overscrollBehaviorY !== 'auto') rail.style.overscrollBehaviorY = 'auto';
   }
-  if (!caret?.height) caret = field.getBoundingClientRect();
-  if (caret.height > below - above) return;
-  const dy = caret.top < above ? caret.top - above : Math.max(0, caret.bottom - below);
-  if (Math.abs(dy) >= 1) window.scrollBy({top: dy, behavior: 'instant'});
 }
 
 export function watchNoteViewport(root) {
   let frame = 0;
-  let reveal = false;
-  const queue = (showCaret = false) => {
-    reveal ||= showCaret;
+  let measure = false;
+  function schedule(full) {
+    measure ||= full;
     if (frame) return;
     frame = requestAnimationFrame(() => {
       frame = 0;
-      updateNoteViewport(root.querySelector('#view-root'), reveal);
-      reveal = false;
+      const view = root.querySelector('#view-root');
+      if (measure) updateNoteViewport(view);
+      else if (view?.classList.contains('notes-view')) updateNotePan(view);
+      measure = false;
     });
-  };
-  // Keep the bars in place while panning, without pulling the reader back to the caret.
-  window.visualViewport?.addEventListener('scroll', () => queue(), {passive:true});
-  window.visualViewport?.addEventListener('resize', () => queue(true));
-  window.addEventListener('resize', () => queue(true));
-  for (const event of ['focusin', 'input', 'focusout']) {
+  }
+
+  const queueMeasurement = () => schedule(true);
+  window.visualViewport?.addEventListener('scroll', () => schedule(false), { passive: true });
+  window.visualViewport?.addEventListener('resize', queueMeasurement);
+  window.addEventListener('resize', queueMeasurement);
+  for (const event of ['focusin', 'focusout']) {
     root.addEventListener(event, e => {
-      if (e.target.closest('#editor-canvas')) queue(event !== 'focusout');
+      if (e.target.closest('#editor-canvas')) queueMeasurement();
     });
   }
 }
