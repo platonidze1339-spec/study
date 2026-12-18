@@ -5661,6 +5661,29 @@ function updateNotePan(view) {
     : 0;
   setNotePixels(view, '--notes-pan', Math.round(top));
 }
+
+// Only an explicit line change may move the page. A split can leave a long
+// paragraph below the caret, so reveal one line, never the entire field.
+function revealNoteLine(field, atEnd = false) {
+  const viewport = window.visualViewport;
+  const style = getComputedStyle(field);
+  const dock = parseFloat(style.getPropertyValue('--notes-dock')) || 0;
+  const rect = field.getBoundingClientRect();
+  const lineHeight = parseFloat(style.lineHeight);
+  const top = atEnd ? rect.bottom - lineHeight : rect.top;
+  const bottom = (viewport?.offsetTop || 0) + (viewport?.height || window.innerHeight) - dock;
+  const overflow = top + lineHeight + 12 - bottom;
+  if (overflow > 0) {
+    window.scrollBy({top: Math.ceil(overflow), behavior: 'instant'});
+  } else if (atEnd) {
+    const editor = field.closest('.editor-shell');
+    const bar = editor.classList.contains('editor-side')
+      ? field.closest('#view-root').querySelector('.ios-topbar')
+      : editor.querySelector('.editor-toolbar');
+    const underBar = top - (bar?.getBoundingClientRect().bottom || 0) - 8;
+    if (underBar < 0) window.scrollBy({top: Math.floor(underBar), behavior: 'instant'});
+  }
+}
 function updateNoteViewport(view) {
   const editor = view?.querySelector('#editor-paste-zone');
   if (!editor) {
@@ -6618,7 +6641,7 @@ function renderTopicNotesEditor(mount, subject, topic, nav, noteIndex) {
     </div>`;
   }
 
-  function renderCanvas() {
+  function sectionLayout() {
     let collapsed=false;
     const counters=[];
     return blocks.map((b,i)=>{
@@ -6630,20 +6653,27 @@ function renderTopicNotesEditor(mount, subject, topic, nav, noteIndex) {
       const depth=b.indent||0;
       counters.length=b.list?depth+1:0;
       if(b.list) counters[depth]=b.list==='ol'?(counters[depth]||0)+1:0;
-      const view=b.type==='spoiler' && !writing()?{...b,open:revealed.has(b.id)}:b;
-      const content=b.type==='chronology' ? renderChronology(b,mode,hiddenColumns.get(b.id)) :
-        ['timeline','chain','columns'].includes(b.type) ? renderStudyBlock(b,mode,hiddenColumns.get(b.id)) :
-        renderBlockHtml(view,editingFormulaId);
-      return `<section class="nb-block${b.list?' nb-list':''}" data-index="${i}" ${hidden?'hidden':''} style="--indent:${depth}">
-        ${writing()?`<button class="nb-handle" draggable="true" data-move="${i}" title="Переместить блок" aria-label="Переместить блок">⠿</button>`:''}
-        ${b.type==='h2'?`<button class="nb-fold" aria-expanded="${!collapsed}" data-fold="${i}" title="Свернуть или раскрыть раздел">${collapsed?'▸':'▾'}</button>`:''}
-        ${b.list?`<span class="nb-bullet">${b.list==='ol'?counters[depth]+'.':'•'}</span>`:''}
+      const bullet=b.list==='ol'?counters[depth]+'.':'•';
+      return {b,i,hidden,collapsed,bullet};
+    });
+  }
+
+  function renderSection({b,i,hidden,collapsed,bullet}) {
+    const view=b.type==='spoiler' && !writing()?{...b,open:revealed.has(b.id)}:b;
+    const content=b.type==='chronology' ? renderChronology(b,mode,hiddenColumns.get(b.id)) :
+      ['timeline','chain','columns'].includes(b.type) ? renderStudyBlock(b,mode,hiddenColumns.get(b.id)) :
+      renderBlockHtml(view,editingFormulaId);
+    return `<section class="nb-block${b.list?' nb-list':''}" data-index="${i}" ${hidden?'hidden':''} style="--indent:${b.indent||0}">
+        ${writing()?`<button class="nb-handle" draggable="true" data-move title="Переместить блок" aria-label="Переместить блок">⠿</button>`:''}
+        ${b.type==='h2'?`<button class="nb-fold" aria-expanded="${!collapsed}" data-fold title="Свернуть или раскрыть раздел">${collapsed?'▸':'▾'}</button>`:''}
+        ${b.list?`<span class="nb-bullet">${bullet}</span>`:''}
         ${content}
         ${(b.comments||[]).map((c,n)=>`<aside class="nb-comment"><small>${escapeHtml(c.quote)}</small>${escapeHtml(c.text)}
           ${writing()?`<button data-comment="${n}" aria-label="Удалить заметку">×</button>`:''}</aside>`).join('')}
       </section>`;
-    }).join('');
   }
+
+  const blockCount=()=>blocks.length+' блоков · / для вставки';
 
   function redraw(focusBlockId=null) {
     treeSizes.disconnect();
@@ -6662,8 +6692,8 @@ function renderTopicNotesEditor(mount, subject, topic, nav, noteIndex) {
         ${reference?'<div class="nb-source"></div>':''}
         <div class="editor-shell ${side?'editor-side':''} nb-${mode}" id="editor-paste-zone" style="${settings.markers.map(([k,,color])=>'--mark-'+k+':'+color).join(';')}">
           ${toolbar()}
-          <div class="editor-blocks" id="editor-canvas">${renderCanvas()}</div>
-          <div class="editor-footer">${writing()?`<span>${blocks.length} блоков · / для вставки</span><button id="btn-clear-note">Очистить конспект темы</button>`:
+          <div class="editor-blocks" id="editor-canvas">${sectionLayout().map(renderSection).join('')}</div>
+          <div class="editor-footer">${writing()?`<span>${blockCount()}</span><button id="btn-clear-note">Очистить конспект темы</button>`:
             mode==='review'?'Нажмите на пропуск, чтобы открыть ответ.':''}</div>
         </div>
       </div>
@@ -7066,6 +7096,65 @@ function renderTopicNotesEditor(mount, subject, topic, nav, noteIndex) {
     if(target.closest('[data-toggle-check]')){b.checked=!b.checked;commit();}
   }
 
+  // Keep the keyboard, toolbar and all unrelated blocks mounted while typing.
+  function finishLineEdit(layout,from,field,{oldRow,atEnd=false}={}) {
+    // Transfer focus before removing an empty row so the keyboard stays open.
+    field.focus({preventScroll:true});
+    oldRow?.remove();
+    getSelection().collapse(field,atEnd?field.childNodes.length:0);
+    rememberSelection();
+    const rows=canvas().children;
+    for(let i=from;i<layout.length;i++) {
+      const {b,hidden,collapsed,bullet}=layout[i],row=rows[i];
+      if(+row.dataset.index!==i) row.dataset.index=i;
+      if(row.hidden!==hidden) row.hidden=hidden;
+      if(b.type==='h2') {
+        const fold=row.querySelector('[data-fold]');
+        if(fold.getAttribute('aria-expanded')!==String(!collapsed)) {
+          fold.setAttribute('aria-expanded',String(!collapsed));
+          fold.textContent=collapsed?'▸':'▾';
+        }
+      }
+      if(b.list) {
+        const label=row.querySelector('.nb-bullet');
+        if(label.textContent!==bullet) label.textContent=bullet;
+      }
+    }
+    get('.editor-footer span').textContent=blockCount();
+    slash=null;
+    persistSilent();
+    updateOutline();
+    revealNoteLine(field,atEnd);
+  }
+
+  function insertParagraph(e) {
+    const field=e.target.closest('.note-editable[data-field="html"]');
+    if(!field || !e.cancelable || e.isComposing || e.defaultPrevented) return;
+    const row=field.closest('.nb-block'),i=+row.dataset.index,b=blocks[i];
+    if(b.type==='spoiler') return;
+    const command=get('.nb-menu:not([hidden]) .current');
+    if(command) {e.preventDefault();command.click();return;}
+    const sel=getSelection(),r=sel.rangeCount && sel.getRangeAt(0);
+    if(!r || rangeField(r)!==field) return;
+    e.preventDefault();
+    const exitList=(b.list||b.type==='check') && !field.textContent.trim();
+    if(exitList) {
+      b.list='';b.type='p';b.indent=0;
+    } else {
+      r.deleteContents();
+      const tail=document.createRange();tail.selectNodeContents(field);tail.setStart(r.startContainer,r.startOffset);
+      const temp=document.createElement('div');temp.append(tail.extractContents());
+      b.html=field.innerHTML;
+      const item={id:uid('blk'),type:b.type==='check'?'check':'p',html:temp.innerHTML,list:b.list,indent:b.indent};
+      folded.delete(b.id);
+      blocks.splice(i+1,0,item);
+    }
+    const layout=sectionLayout();
+    row.insertAdjacentHTML('afterend',renderSection(layout[exitList?i:i+1]));
+    const next=row.nextElementSibling.querySelector('.note-editable');
+    finishLineEdit(layout,i,next,{oldRow:exitList?row:null});
+  }
+
   function keydown(e) {
     if(!writing() || e.isComposing || e.target.closest('.nb-scratch')) return;
     if(e.target.matches('.ct-label') && ['Enter',' '].includes(e.key)) {
@@ -7085,29 +7174,19 @@ function renderTopicNotesEditor(mount, subject, topic, nav, noteIndex) {
         current.classList.remove('current');next.classList.add('current');next.scrollIntoView({block:'nearest'});return;
       }
     }
+    if(e.key==='Enter' && !e.shiftKey) return insertParagraph(e);
     const field=e.target.closest('.note-editable[data-field="html"]'), b=active();
     if(!field || !b || b.type==='spoiler')return;
     if(e.key==='Tab' && b.list) {
       e.preventDefault();b.indent=Math.max(0,Math.min(5,(b.indent||0)+(e.shiftKey?-1:1)));commit(b.id);return;
     }
-    if(e.key==='Enter' && !e.shiftKey) {
+    if(e.key==='Backspace' && !field.textContent && index()>0) {
       e.preventDefault();
-      if((b.list||b.type==='check') && !field.textContent.trim()){
-        b.list='';b.type='p';b.indent=0;commit(b.id);return;
-      }
-      const r=getSelection().getRangeAt(0);
-      if(rangeField(r)!==field)return;
-      r.deleteContents();
-      const tail=document.createRange();tail.selectNodeContents(field);tail.setStart(r.startContainer,r.startOffset);
-      const temp=document.createElement('div');temp.append(tail.extractContents());
-      b.html=field.innerHTML;
-      const item={id:uid('blk'),type:b.type==='check'?'check':'p',html:temp.innerHTML,list:b.list,indent:b.indent};
-      folded.delete(b.id);blocks.splice(index()+1,0,item);activeBlockId=item.id;commit(item.id);
-      const next=get('.note-editable[data-bid="'+item.id+'"]');
-      if(next)getSelection().collapse(next,0);
-    } else if(e.key==='Backspace' && !field.textContent && index()>0) {
-      e.preventDefault();
-      const i=index();blocks.splice(i,1);activeBlockId=blocks[i-1].id;commit(activeBlockId);
+      const i=index(),row=field.closest('.nb-block'),prev=row.previousElementSibling;
+      const previous=!prev.hidden && prev.querySelector('.note-block .note-editable[data-field="html"]');
+      blocks.splice(i,1);
+      if(!previous) {activeBlockId=blocks[i-1].id;commit(activeBlockId);return;}
+      finishLineEdit(sectionLayout(),i,previous,{oldRow:row,atEnd:true});
     }
   }
 
@@ -7125,6 +7204,10 @@ function renderTopicNotesEditor(mount, subject, topic, nav, noteIndex) {
       if(confirm('Удалить весь конспект этой темы?'))store.clearTopicNote(topic.id);
     };
     const area=canvas();
+    // Soft keyboards may send insertParagraph without an Enter keydown.
+    area.onbeforeinput=e=>{
+      if(e.inputType==='insertParagraph') insertParagraph(e);
+    };
     area.onpaste=e=>{
       const image=[...e.clipboardData.items].find(x=>x.type.startsWith('image/'));
       if(image){e.preventDefault();insertImageFile(image.getAsFile());return;}
@@ -7138,7 +7221,7 @@ function renderTopicNotesEditor(mount, subject, topic, nav, noteIndex) {
     area.ondragstart=e=>{
       const handle=e.target.closest('[data-move]');
       if(!handle)return;
-      dragIndex=+handle.dataset.move;
+      dragIndex=+handle.closest('.nb-block').dataset.index;
       e.dataTransfer.setData('text/plain',String(dragIndex));
       e.dataTransfer.effectAllowed='move';
     };

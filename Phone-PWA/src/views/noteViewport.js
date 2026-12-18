@@ -14,6 +14,29 @@ function updateNotePan(view) {
   setNotePixels(view, '--notes-pan', Math.round(top));
 }
 
+// Only an explicit line change may move the page. A split can leave a long
+// paragraph below the caret, so reveal one line, never the entire field.
+export function revealNoteLine(field, atEnd = false) {
+  const viewport = window.visualViewport;
+  const style = getComputedStyle(field);
+  const dock = parseFloat(style.getPropertyValue('--notes-dock')) || 0;
+  const rect = field.getBoundingClientRect();
+  const lineHeight = parseFloat(style.lineHeight);
+  const top = atEnd ? rect.bottom - lineHeight : rect.top;
+  const bottom = (viewport?.offsetTop || 0) + (viewport?.height || window.innerHeight) - dock;
+  const overflow = top + lineHeight + 12 - bottom;
+  if (overflow > 0) {
+    window.scrollBy({top: Math.ceil(overflow), behavior: 'instant'});
+  } else if (atEnd) {
+    const editor = field.closest('.editor-shell');
+    const bar = editor.classList.contains('editor-side')
+      ? field.closest('#view-root').querySelector('.ios-topbar')
+      : editor.querySelector('.editor-toolbar');
+    const underBar = top - (bar?.getBoundingClientRect().bottom || 0) - 8;
+    if (underBar < 0) window.scrollBy({top: Math.floor(underBar), behavior: 'instant'});
+  }
+}
+
 export function updateNoteViewport(view) {
   const editor = view?.querySelector('#editor-paste-zone');
   if (!editor) {
