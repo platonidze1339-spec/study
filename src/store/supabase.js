@@ -442,12 +442,18 @@ function studyModelKey() {
 }
 
 export function getStudyModel() {
-  try { return localStorage.getItem(studyModelKey()) || undefined; }
-  catch { return undefined; }
+  try {
+    const saved = localStorage.getItem(studyModelKey());
+    if (!saved) return {};
+    // Older versions saved just the provider ID. IDs cannot contain "|".
+    if (!saved.includes('|')) return {model:saved};
+    const [slot, model] = saved.split('|');
+    return {slot:Number(slot), model};
+  } catch { return {}; }
 }
 
-export function setStudyModel(model) {
-  localStorage.setItem(studyModelKey(), model);
+export function setStudyModel(choice) {
+  localStorage.setItem(studyModelKey(), choice);
 }
 
 export function requestStudyModels() {
@@ -455,7 +461,7 @@ export function requestStudyModels() {
 }
 
 export function requestStudyAI(prompt, signal) {
-  return sendStudyRequest({prompt, model:getStudyModel()}, signal).then(data => data.content);
+  return sendStudyRequest({prompt, ...getStudyModel()}, signal).then(data => data.content);
 }
 
 async function sendStudyRequest(body, signal) {

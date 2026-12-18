@@ -14,24 +14,44 @@ function mountStudyModels(root) {
     select.replaceChildren(new Option('Загрузка…', ''));
     hint.textContent = '';
     try {
-      const {models, defaultModel, warning} = await requestStudyModels();
+      const {models, groups, defaultModel, warning} = await requestStudyModels();
       if (current !== version) return;
-      const selected = getStudyModel() || defaultModel;
-      select.replaceChildren(...models.map(id => new Option(id, id)));
-      if (!models.includes(selected)) {
+      const saved = getStudyModel();
+      const selected = saved.model || defaultModel;
+      const selectedSlot = saved.model ? saved.slot : 1;
+      const matches = [];
+      select.replaceChildren();
+      // Servers deployed before slot support return only the flat list.
+      for (const group of groups || [{models}]) {
+        const parent = group.slot ? document.createElement('optgroup') : select;
+        if (group.slot) {
+          parent.label = 'Ключ ' + group.slot;
+          select.append(parent);
+        }
+        for (const id of group.models) {
+          const value = group.slot ? group.slot + '|' + id : id;
+          const label = group.slot ? id + ' · ключ ' + group.slot : id;
+          parent.append(new Option(label, value));
+          if (id === selected && (!selectedSlot || selectedSlot === group.slot || (!groups && !saved.slot))) {
+            matches.push(value);
+          }
+        }
+      }
+      if (matches.length !== 1) {
         const placeholder = new Option(models.length ? 'Выберите модель' : 'Нет доступных моделей', '');
         placeholder.disabled = true;
         select.prepend(placeholder);
         select.value = '';
-        hint.textContent = warning || 'Прежняя модель недоступна. Выберите другую.';
+        hint.textContent = matches.length > 1 ? 'Модель есть у обоих ключей. Выберите нужный ключ.' :
+          warning || 'Прежняя модель недоступна. Выберите другую.';
       } else {
-        select.value = selected;
-        hint.textContent = warning || (models.length === 1 ? 'Пока подключена одна модель.' : '');
+        select.value = matches[0];
+        hint.textContent = warning || (select.options.length === 1 ? 'Пока подключена одна модель.' : '');
       }
-      select.disabled = !models.length || (models.length === 1 && !!select.value);
+      select.disabled = !models.length || (select.options.length === 1 && !!select.value);
     } catch (error) {
       if (current !== version) return;
-      select.replaceChildren(new Option(getStudyModel() || 'Список недоступен', ''));
+      select.replaceChildren(new Option(getStudyModel().model || 'Список недоступен', ''));
       hint.textContent = error.message;
     } finally {
       if (current === version) refresh.disabled = false;

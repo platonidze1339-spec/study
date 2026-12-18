@@ -8,7 +8,7 @@ if (-not $env:FOCUS_AI_KEY) {
 if (-not $env:FOCUS_AI_KEY) { throw 'Missing API key' }
 try {
   if ($env:FOCUS_AI_MODEL_2 -and -not $env:FOCUS_AI_KEY_2) {
-    $secondKey=Read-Host 'Second model API key (hidden, Enter to skip)' -AsSecureString
+    $secondKey=Read-Host 'Second API key (hidden, Enter to skip)' -AsSecureString
     $env:FOCUS_AI_KEY_2=[System.Net.NetworkCredential]::new('', $secondKey).Password.Trim()
   }
   node .\launch.mjs --open
