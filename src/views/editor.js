@@ -1,5 +1,6 @@
 import { store } from '../store/db.js';
 import { updateNoteViewport } from './noteViewport.js';
+import { openNoteSearch } from './noteSearch.js';
 import { ICONS, escapeHtml, openModal, showToast, uid } from '../utils/helpers.js';
 import { latexToMathML } from '../utils/math.js';
 import {
@@ -33,7 +34,7 @@ const NOTE_BLOCK_TOOLS = [
   ['formula', 'Формула', '∑']
 ];
 
-export function renderTopicNotesEditor(mount, subject, topic) {
+export function renderTopicNotesEditor(mount, subject, topic, nav, noteIndex) {
   let note = store.getTopicNote(topic.id);
   let activeBlockId = note?.blocks?.[0]?.id || null;
   let activeCellCoords = null;
@@ -51,7 +52,7 @@ export function renderTopicNotesEditor(mount, subject, topic) {
   };
 
   const openPasteAiNote = (appendDefault = false) => {
-    openPasteAiNoteModal(mount, subject, topic, appendDefault);
+    openPasteAiNoteModal(subject, topic, appendDefault);
   };
 
   if (!note) {
@@ -66,6 +67,7 @@ export function renderTopicNotesEditor(mount, subject, topic) {
         </p>
         <div style="display:flex; gap:8px; flex-wrap:wrap; justify-content:center; margin-top:8px;">
           <button class="btn btn-primary btn-sm" id="btn-init-note">Начать конспект</button>
+          <button class="btn btn-soft btn-sm" id="empty-note-search">Поиск в конспектах</button>
           <button class="btn btn-soft-blue btn-sm" id="btn-ai-note-prompt">Промпт для ИИ</button>
           <button class="btn btn-soft btn-sm" id="btn-ai-note-paste">+ Вставить код конспекта</button>
         </div>
@@ -75,8 +77,9 @@ export function renderTopicNotesEditor(mount, subject, topic) {
     updateNoteViewport(mount.closest('#view-root'));
     mount.querySelector('#btn-init-note').onclick = () => {
       store.ensureTopicNote(topic.id, topic.title);
-      renderTopicNotesEditor(mount, subject, topic);
+      renderTopicNotesEditor(mount, subject, topic, nav);
     };
+    mount.querySelector('#empty-note-search').onclick = () => openNoteSearch(nav);
     mount.querySelector('#btn-ai-note-prompt').onclick = copyAiNotePrompt;
     mount.querySelector('#btn-ai-note-paste').onclick = () => openPasteAiNote(false);
     return;
@@ -134,6 +137,12 @@ export function renderTopicNotesEditor(mount, subject, topic) {
       <div class="editor-shell${store.sideNoteTools ? ' editor-side' : ''}" id="editor-paste-zone">
         <div class="editor-toolbar" role="group" aria-label="Инструменты конспекта">
           <div class="toolbar-row">
+            <button type="button" class="tool-btn note-tool" id="note-outline" aria-label="План конспекта">
+              <span class="rail-symbol" aria-hidden="true">${ICONS.layers}</span>
+              <span>План<span class="toolbar-full-label"> конспекта</span></span>
+            </button>
+            <button type="button" class="tool-btn note-tool" id="note-search" aria-label="Поиск в конспектах">Поиск</button>
+            <span class="tool-divider"></span>
             ${NOTE_BLOCK_TOOLS.map(([type, label, icon]) => `
               <button type="button" class="tool-btn" data-add-block="${type}" aria-label="Добавить блок «${label}»">
                 <span class="rail-symbol" aria-hidden="true">${icon}</span>
@@ -205,6 +214,8 @@ export function renderTopicNotesEditor(mount, subject, topic) {
   };
 
   function bindEditorEvents(focusBlockId) {
+    mount.querySelector('#note-outline').onclick = () => openNoteSearch(nav, subject, topic, jumpToBlock);
+    mount.querySelector('#note-search').onclick = () => openNoteSearch(nav);
     mount.querySelector('#btn-top-ai-prompt').onclick = copyAiNotePrompt;
     mount.querySelector('#btn-top-ai-paste').onclick = () => openPasteAiNote(true);
 
@@ -520,7 +531,6 @@ export function renderTopicNotesEditor(mount, subject, topic) {
 
     mount.querySelector('#btn-clear-note')?.addEventListener('click', () => {
       store.clearTopicNote(topic.id);
-      renderTopicNotesEditor(mount, subject, topic);
       showToast('Конспект темы очищен');
     });
 
@@ -554,7 +564,29 @@ export function renderTopicNotesEditor(mount, subject, topic) {
     });
   }
 
+  function jumpToBlock(index) {
+    const block = blocks[index];
+    if (!block) return;
+    activeBlockId = block.id;
+    if (block.type === 'spoiler' && !block.open) {
+      block.open = true;
+      redraw();
+    }
+    requestAnimationFrame(() => {
+      if (!mount.isConnected) return;
+      const target = mount.querySelector('#editor-canvas')?.children[index];
+      if (!target) return;
+      const tools = mount.querySelector('.editor-toolbar');
+      const top = mount.closest('#view-root').querySelector('.ios-topbar').getBoundingClientRect().bottom;
+      const inset = top + (tools.closest('.editor-side') ? 0 : tools.offsetHeight) + 12;
+      window.scrollBy({top:target.getBoundingClientRect().top - inset, behavior:'instant'});
+      target.classList.add('note-hit');
+      setTimeout(() => target.classList.remove('note-hit'), 1800);
+    });
+  }
+
   redraw();
+  if (Number.isInteger(noteIndex)) jumpToBlock(noteIndex);
 }
 
 function renderBlockHtml(b, editingFormulaId) {
@@ -841,7 +873,7 @@ export function openPromptReadonlyModal(title, text) {
   });
 }
 
-function openPasteAiNoteModal(mount, subject, topic, hasExisting) {
+function openPasteAiNoteModal(subject, topic, hasExisting) {
   openModal((sheet, close) => {
     sheet.innerHTML = `
       <div style="display:flex; align-items:center; justify-content:space-between; margin-bottom:10px;">
@@ -897,7 +929,6 @@ function openPasteAiNoteModal(mount, subject, topic, hasExisting) {
 
         const count = store.importNoteBlocksFromAi(topic.id, blocksArr, append);
         close();
-        renderTopicNotesEditor(mount, subject, topic);
         showToast(
           repaired
             ? `Загружено блоков: ${count} (синтаксис JSON автоисправлен)`
@@ -919,7 +950,6 @@ function openPasteAiNoteModal(mount, subject, topic, hasExisting) {
           errBox.querySelector('#pn-salvage-btn').onclick = () => {
             const count = store.importNoteBlocksFromAi(topic.id, salvaged, append);
             close();
-            renderTopicNotesEditor(mount, subject, topic);
             showToast(`Восстановлено и загружено блоков: ${count}`);
           };
         } else {

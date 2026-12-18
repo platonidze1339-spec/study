@@ -58,6 +58,7 @@ export function normalizeExamAnswer(raw = '') {
     .trim()
     .toLowerCase()
     .replace(/ё/g, 'е')
+    .replace(/−/g, '-')
     .replace(/\s+/g, '')
     .replace(/,/g, '.');
 }
@@ -114,6 +115,9 @@ export function evaluateQuestion(question, userAnswer) {
       const given = Array.isArray(userAnswer) ? userAnswer.map(String) : [];
       const errors = target.reduce((acc, val, idx) => acc + (given[idx] === val ? 0 : 1), 0);
       if (errors === 0) return { isCorrect: true, earned: maxPoints, maxPoints };
+      if (maxPoints >= 3 && errors <= 2) {
+        return { isCorrect: false, isPartial: true, earned: Math.max(1, maxPoints - errors), maxPoints };
+      }
       if (maxPoints >= 2 && errors === 1) {
         return { isCorrect: false, isPartial: true, earned: 1, maxPoints };
       }

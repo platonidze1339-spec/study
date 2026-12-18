@@ -8,12 +8,16 @@ import {
   uid
 } from '../utils/helpers.js';
 import { renderRichTextWithMath } from '../utils/math.js';
-import { parseAiJsonLenient } from '../utils/aiJsonParser.js';
+import { parseAiJsonLenient, salvageObjectsFromBrokenArray } from '../utils/aiJsonParser.js';
+import { convertPrimaryToSecondary, getMaxPrimaryForSubject } from '../utils/egeScale.js';
 
 const RUS_LETTERS = ['А', 'Б', 'В', 'Г', 'Д', 'Е', 'Ж', 'З'];
 
-function normalizeQuestionList(rawQuestions = []) {
+export function normalizeQuestionList(rawQuestions = [], testMeta = {}) {
   const seenIds = new Set();
+  const topPassage = String(testMeta?.passage ?? testMeta?.sourceText ?? '').trim();
+  const passagesMap = Array.isArray(testMeta?.passages) ? testMeta.passages : [];
+  let lastPassageText = '';
 
   return rawQuestions.map((rawQ, idx) => {
     const q = structuredClone(rawQ || {});
@@ -26,6 +30,36 @@ function normalizeQuestionList(rawQuestions = []) {
     seenIds.add(qid);
     q.id = qid;
     q._displayNumber = idx + 1;
+    const points = Number(q.points);
+    q.points = Number.isSafeInteger(points) && points > 0 && points <= 100 ? points : 1;
+
+    if (!q.egeNumber && (q.taskNumber != null || q.number != null)) {
+      q.egeNumber = String(q.taskNumber ?? q.number).trim();
+    } else if (!q.egeNumber && testMeta?.targetEgeNumber) {
+      q.egeNumber = String(testMeta.targetEgeNumber).trim();
+    }
+
+    // Привязка исходного текста / документа ФИПИ (passage)
+    let pText = String(q.passage ?? q.sourceText ?? q.contextText ?? '').trim();
+    if (!pText && q.passageId && passagesMap.length > 0) {
+      const foundP = passagesMap.find((p) => String(p.id) === String(q.passageId));
+      if (foundP?.text) pText = String(foundP.text).trim();
+    }
+    if (!pText && passagesMap.length > 0 && q.egeNumber) {
+      const numVal = Number(q.egeNumber);
+      const byNum = passagesMap.find(
+        (p) => Array.isArray(p.forQuestions) && p.forQuestions.map(Number).includes(numVal)
+      );
+      if (byNum?.text) pText = String(byNum.text).trim();
+    }
+    if (!pText && topPassage && idx === 0) {
+      pText = topPassage;
+    }
+    if (pText) {
+      q.passage = pText;
+      q._collapsePassage = pText === lastPassageText;
+      lastPassageText = pText;
+    }
 
     // 2. Нормализуем алиасы типа вопроса от ИИ
     const rawType = String(q.type || 'single').trim().toLowerCase();
@@ -45,7 +79,7 @@ function normalizeQuestionList(rawQuestions = []) {
       q.type = rawType;
     }
 
-    // 3. Нормализуем индексы ответов в multiple и single (защита от строковых индексов и 1-based нумерации ИИ)
+    // 3. Нормализуем индексы и массивы ответов (защита от строковых/числовых форматов ИИ)
     const optCount = Array.isArray(q.options) ? q.options.length : 0;
 
     if (q.type === 'multiple') {
@@ -60,10 +94,44 @@ function normalizeQuestionList(rawQuestions = []) {
       }
       q.correctIndices = [...new Set(nums.filter((n) => n >= 0 && (optCount === 0 || n < optCount)))];
     } else if (q.type === 'single') {
-      let cIdx = Number(q.correctIndex ?? q.correctOption ?? q.correct ?? 0);
-      if (Number.isNaN(cIdx)) cIdx = 0;
+      let cIdx = Number(q.correctIndex ?? q.correctOption ?? q.correct);
       if (optCount > 0 && cIdx === optCount) cIdx = optCount - 1;
-      q.correctIndex = Math.max(0, cIdx);
+      q.correctIndex = cIdx;
+    } else if (q.type === 'text') {
+      if (Array.isArray(q.acceptedAnswers)) {
+        q.acceptedAnswers = q.acceptedAnswers.map((a) => String(a));
+      } else if (q.acceptedAnswers != null) {
+        q.acceptedAnswers = [String(q.acceptedAnswers)];
+      } else if (q.answer != null || q.correctAnswer != null) {
+        q.acceptedAnswers = [String(q.answer ?? q.correctAnswer)];
+      } else {
+        q.acceptedAnswers = [];
+      }
+    } else if (q.type === 'matching') {
+      let ord = q.correctOrder ?? q.answer ?? [];
+      if (typeof ord === 'string' || typeof ord === 'number') {
+        ord = String(ord).trim().split(/[\s,;]+/).filter(Boolean);
+        if (ord.length === 1 && ord[0].length > 1) ord = ord[0].split('');
+      }
+      let arr = (Array.isArray(ord) ? ord : []).map((v) => String(v).trim());
+      if (arr.includes('0')) {
+        arr = arr.map((v) => String(Number(v) + 1));
+      }
+      q.correctOrder = arr;
+      q.leftItems = Array.isArray(q.leftItems) ? q.leftItems : [];
+      q.rightOptions = Array.isArray(q.rightOptions) ? q.rightOptions : [];
+    } else if (q.type === 'sequence') {
+      let seq = q.correctSequence ?? q.answer ?? [];
+      if (typeof seq === 'string' || typeof seq === 'number') {
+        const clean = String(seq).trim();
+        seq = /[\s,;]/.test(clean) ? clean.split(/[\s,;]+/).filter(Boolean) : clean.split('');
+      }
+      q.correctSequence = (Array.isArray(seq) ? seq : []).map((v) => String(v).trim());
+      q.items = Array.isArray(q.items) ? q.items : [];
+    } else if (q.type === 'self_check') {
+      if (!Array.isArray(q.rubric)) {
+        q.rubric = q.rubric ? [String(q.rubric)] : [];
+      }
     }
 
     return q;
@@ -71,7 +139,7 @@ function normalizeQuestionList(rawQuestions = []) {
 }
 
 function stripLeadingNumber(text = '') {
-  return String(text ?? '').replace(/^\s*\d+\s*[.)]\s*/, '');
+  return String(text ?? '').replace(/^\s*\d+\s*(?:\.(?!\d)|\))\s*/, '');
 }
 
 function stripLeadingLetter(text = '') {
@@ -178,7 +246,7 @@ export function renderTopicTestsView(mount, subject, topic, options = {}) {
         ${tests
           .map((t) => {
             const best = store.getBestAttempt(t.id);
-            const maxPts = (t.questions || []).reduce((s, q) => s + (q.points ?? 1), 0);
+            const maxPts = (t.questions || []).reduce((s, q) => s + (Number(q.points) || 1), 0);
             return `
               <div class="card">
                 <div style="display:flex; align-items:flex-start; justify-content:space-between; gap:12px;">
@@ -279,11 +347,20 @@ export function renderTopicTestsView(mount, subject, topic, options = {}) {
   });
 }
 
-function renderActiveTestRunner(mount, subject, topic, testObj, mode = 'practice') {
-  const questions = normalizeQuestionList(testObj.questions || []);
-  const answers = {};
-  const checkedInPractice = {};
-  const revealedSelfCheck = {};
+export function renderActiveTestRunner(mount, subject, topic, testObj, mode = 'practice', runnerOpts = {}) {
+  const questions = normalizeQuestionList(testObj.questions || [], testObj);
+  const exitCallback =
+    typeof runnerOpts.onExit === 'function'
+      ? runnerOpts.onExit
+      : () => renderTopicTestsView(mount, subject, topic);
+  const exitLabel = runnerOpts.exitLabel || 'Выйти к списку';
+  const drillCallback =
+    typeof runnerOpts.onDrillMistakes === 'function'
+      ? runnerOpts.onDrillMistakes
+      : () => renderTopicTestsView(mount, subject, topic, { runMistakes: true });
+  const answers = Object.create(null);
+  const checkedInPractice = Object.create(null);
+  const revealedSelfCheck = Object.create(null);
   let isFinished = false;
   const startedAt = Date.now();
 
@@ -291,8 +368,9 @@ function renderActiveTestRunner(mount, subject, topic, testObj, mode = 'practice
     const ans = answers[q.id];
     if (ans === undefined || ans === null || ans === '') return false;
     if (q.type === 'multiple') return Array.isArray(ans) && ans.length > 0;
-    if (q.type === 'matching') return Array.isArray(ans) && ans.some(Boolean);
+    if (q.type === 'matching') return q.leftItems.every((_, i) => Boolean(ans[i]));
     if (q.type === 'self_check') return ans.score !== undefined;
+    if (typeof ans === 'string') return Boolean(ans.trim());
     return true;
   };
 
@@ -450,7 +528,7 @@ function renderActiveTestRunner(mount, subject, topic, testObj, mode = 'practice
           const mediaId = await store.saveImageFromFile(file);
           targetQ.mediaId = mediaId;
           if (testObj.source === 'custom') {
-            store.addCustomTestFromCode({ ...testObj, questions });
+            store.addCustomTestFromCode({ ...testObj, questions }, true);
           }
           refreshSingleQuestionCard(qid);
           showToast('Схема прикреплена к вопросу');
@@ -476,7 +554,9 @@ function renderActiveTestRunner(mount, subject, topic, testObj, mode = 'practice
             </span>
             <h3 style="margin:6px 0 0; font-size:18px;">${escapeHtml(testObj.title)}</h3>
           </div>
-          <button class="btn btn-soft btn-sm" id="btn-exit-test">Выйти к списку</button>
+          ${testObj.isMistakeDrill
+            ? '<p class="study-muted">Ответьте на все вопросы. Два верных ответа подряд в разных попытках уберут вопрос из банка ошибок.</p>'
+            : `<button class="btn btn-soft btn-sm" id="btn-exit-test">${escapeHtml(exitLabel)}</button>`}
         </div>
 
         ${
@@ -500,17 +580,24 @@ function renderActiveTestRunner(mount, subject, topic, testObj, mode = 'practice
       </div>
     `;
 
-    mount.querySelector('#btn-exit-test').onclick = () =>
-      renderTopicTestsView(mount, subject, topic);
+    mount.querySelector('#btn-exit-test')?.addEventListener('click', exitCallback);
 
     bindNavJumps(mount);
     bindEventsWithin(mount);
 
     mount.querySelector('#btn-finish-test').onclick = () => {
+      if (isFinished) return;
+      const missing = questions.find(q => !hasAnswer(q) &&
+        (testObj.isMistakeDrill || (q.type === 'self_check' && answers[q.id]?.draft?.trim())));
+      if (missing) {
+        showToast(missing.type === 'self_check' ? 'Оцените решение по критериям' : 'Ответьте на все вопросы отработки');
+        mount.querySelectorAll('[data-qcard-id]')[questions.indexOf(missing)].scrollIntoView({block:'center'});
+        return;
+      }
       isFinished = true;
       saveAttemptAndMistakes();
       drawFull();
-      window.scrollTo({ top: 0, behavior: 'smooth' });
+      mount.scrollIntoView({block:'start'});
     };
   };
 
@@ -518,7 +605,7 @@ function renderActiveTestRunner(mount, subject, topic, testObj, mode = 'practice
     const qNum = idx + 1;
     const isChecked = mode === 'practice' && Boolean(checkedInPractice[q.id]);
     const evalRes = isChecked ? evaluateQuestion(q, answers[q.id]) : null;
-    const ptsLabel = `${q.points ?? 1} балл${(q.points ?? 1) === 1 ? '' : (q.points ?? 1) < 5 ? 'а' : 'ов'}`;
+    const ptsLabel = `${q.points} б.`;
     const qImgSrc = q.mediaId || q.image || '';
 
     let bodyHtml = '';
@@ -665,10 +752,11 @@ function renderActiveTestRunner(mount, subject, topic, testObj, mode = 'practice
         </div>
         ${
           !revealed
-            ? `<button type="button" class="btn btn-soft-blue btn-sm" style="margin-top:10px;" data-reveal-rubric="${escapeHtml(q.id)}">Показать эталон и критерии ФИПИ</button>`
+            ? `<button type="button" class="btn btn-soft-blue btn-sm" style="margin-top:10px;" data-reveal-rubric="${escapeHtml(q.id)}">Показать решение и критерии</button>`
             : `
           <div class="explanation-box" style="background:#FFFDF5; border-left-color:var(--ios-amber);">
             <div style="font-weight:700; font-size:12.5px; text-transform:uppercase; color:#B45309; margin-bottom:6px;">Ключ и критерии самопроверки:</div>
+            ${q.explanation && !isChecked ? renderRichTextWithMath(q.explanation) : ''}
             <div style="display:flex; flex-direction:column; gap:5px;">
               ${(q.rubric || []).map((r) => `<div>• ${renderRichTextWithMath(r)}</div>`).join('')}
             </div>
@@ -703,6 +791,7 @@ function renderActiveTestRunner(mount, subject, topic, testObj, mode = 'practice
             <span class="tabular" style="font-size:12.5px; font-weight:600; color:var(--text-secondary);">
               из ${questions.length}
             </span>
+            ${q.egeNumber ? `<span class="micro-tag current-tag">ЕГЭ № ${escapeHtml(q.egeNumber)}</span>` : ''}
             ${
               q._originTopicTitle
                 ? `<span class="micro-tag">${escapeHtml(q._originSubjectName ? `${q._originSubjectName} · ` : '')}${escapeHtml(q._originTopicTitle)}</span>`
@@ -721,6 +810,20 @@ function renderActiveTestRunner(mount, subject, topic, testObj, mode = 'practice
             <span class="micro-tag tabular">${ptsLabel}</span>
           </div>
         </div>
+
+        ${
+          q.passage
+            ? q._collapsePassage
+              ? `<details class="fipi-passage-box" style="margin-bottom:12px;">
+                  <summary style="cursor:pointer; font-weight:600; font-size:13px; color:var(--ios-blue);">Показать исходный текст / источник к заданию</summary>
+                  <div class="fipi-passage-body" style="margin-top:8px;">${renderRichTextWithMath(q.passage)}</div>
+                </details>`
+              : `<div class="fipi-passage-box" style="margin-bottom:12px;">
+                  <div style="font-size:11.5px; font-weight:700; text-transform:uppercase; letter-spacing:0.04em; color:var(--ios-blue); margin-bottom:6px;">Исходный текст / источник ФИПИ</div>
+                  <div class="fipi-passage-body">${renderRichTextWithMath(q.passage)}</div>
+                </div>`
+            : ''
+        }
 
         ${
           qImgSrc
@@ -803,9 +906,8 @@ function renderActiveTestRunner(mount, subject, topic, testObj, mode = 'practice
 
       if (testObj.isMistakeDrill && q._mistakeKey) {
         store.resolveMistakeQuestion(q._mistakeKey, res.isCorrect);
-      } else if (!res.isCorrect) {
-        wrongQuestions.push(q);
       }
+      if (!res.isCorrect) wrongQuestions.push(q);
     }
 
     let refreshedTopicsCount = 0;
@@ -816,28 +918,16 @@ function renderActiveTestRunner(mount, subject, topic, testObj, mode = 'practice
           refreshedTopicsCount++;
         }
       }
-      store.save(true, true);
     }
 
-    if (!testObj.isMistakeDrill && !testObj.isReviewBlitz) {
-      store.recordTestAttempt({
-        testId: testObj.id,
-        subjectId: subject.id,
-        topicId: topic.id,
-        earned,
-        maxPoints,
-        wrongQuestions
-      });
-    } else if (testObj.isReviewBlitz && wrongQuestions.length > 0) {
-      store.recordTestAttempt({
-        testId: testObj.id,
-        subjectId: subject.id,
-        topicId: topic?.id || subject.activeTopicId,
-        earned,
-        maxPoints,
-        wrongQuestions
-      });
-    }
+    store.recordTestAttempt({
+      testId: testObj.id,
+      subjectId: subject.id,
+      topicId: testObj.topicId ?? null,
+      earned,
+      maxPoints,
+      wrongQuestions: testObj.isMistakeDrill ? [] : wrongQuestions
+    });
 
     const elapsedSec = Math.max(1, Math.round((Date.now() - startedAt) / 1000));
     summary = {
@@ -854,18 +944,42 @@ function renderActiveTestRunner(mount, subject, topic, testObj, mode = 'practice
   function renderResultsScreen() {
     const mins = Math.floor(summary.elapsedSec / 60);
     const secs = summary.elapsedSec % 60;
+    const left = store.state.mistakes.filter(m => m.subjectId === subject.id).length;
+    const correct = summary.perQuestion.filter(x => x.res.isCorrect).length;
+
+    const isFipiVariant = testObj.fipiKind === 'full_mock' || testObj.fipiKind === 'block_mock';
+    const subjMaxP = getMaxPrimaryForSubject(subject.id, subject.maxPrimary);
+    const isFullScaleMatch = testObj.fipiKind === 'full_mock' || summary.maxPoints === subjMaxP;
+    const projectedPrimary = isFullScaleMatch
+      ? Math.min(subjMaxP, summary.earned)
+      : summary.maxPoints > 0
+        ? Math.round((summary.earned / summary.maxPoints) * subjMaxP)
+        : 0;
+    const secondaryScore = isFipiVariant
+      ? convertPrimaryToSecondary(subject.id, projectedPrimary, subjMaxP)
+      : null;
 
     mount.innerHTML = `
-      <div class="card" style="text-align:center; padding:26px 20px; margin-bottom:16px;">
+      <div class="card" id="test-result" style="text-align:center; padding:26px 20px; margin-bottom:16px;">
         <span class="pill-badge tabular" style="background:${summary.pct >= 80 ? 'var(--ios-green-soft)' : 'var(--ios-amber-soft)'}; color:${summary.pct >= 80 ? 'var(--ios-green)' : 'var(--ios-amber)'}; font-size:13px;">
           Результат · ${mins}м ${secs}с
         </span>
         <div class="tabular" style="font-size:44px; font-weight:750; letter-spacing:-0.03em; margin:10px 0 4px;">
-          ${summary.pct}%
+          ${summary.earned} / ${summary.maxPoints} б.
         </div>
         <div style="font-size:15px; color:var(--text-secondary);">
-          Набрано <b>${summary.earned}</b> из <b>${summary.maxPoints}</b> первичных баллов
+          ${summary.pct}% · Полностью верно ${correct} из ${questions.length}
         </div>
+        ${
+          secondaryScore !== null
+            ? `<div style="margin:12px auto 4px; padding:10px 14px; border-radius:14px; background:${subject.softBg}; display:inline-flex; align-items:center; gap:10px; flex-wrap:wrap; justify-content:center;">
+                <span style="font-size:13px; font-weight:600; color:${subject.color};">
+                  ${isFullScaleMatch ? 'Тестовый балл ЕГЭ (шкала ФИПИ):' : 'Прогноз на 100-балльную шкалу ФИПИ:'}
+                </span>
+                <span class="tabular" style="font-size:20px; font-weight:800; color:${subject.color};">${secondaryScore} / 100</span>
+              </div>`
+            : ''
+        }
         ${
           summary.refreshedTopicsCount > 0
             ? `<div style="font-size:13px; color:var(--ios-blue); margin-top:6px;">
@@ -874,17 +988,27 @@ function renderActiveTestRunner(mount, subject, topic, testObj, mode = 'practice
             : ''
         }
         ${
-          summary.wrongCount > 0
+          testObj.isMistakeDrill
+            ? `<p class="study-muted">Ошибок в попытке · ${summary.wrongCount}<br>Осталось на отработке · ${left}</p>`
+            : summary.wrongCount > 0
             ? `<div style="font-size:13px; color:var(--ios-red); margin-top:6px;">
-                ${summary.wrongCount} вопр. добавлены в «Банк ошибок»
+                На повторение в банк ошибок · ${summary.wrongCount}
               </div>`
             : `<div style="font-size:13px; color:var(--ios-green); margin-top:6px;">Идеально! Ошибок нет.</div>`
         }
 
         <div style="display:flex; gap:10px; justify-content:center; margin-top:18px; flex-wrap:wrap;">
-          <button class="btn btn-soft" id="btn-back-tests">К тестам</button>
+          <button class="btn btn-soft" id="btn-back-tests">${escapeHtml(runnerOpts.backResultsLabel || 'К тестам')}</button>
+          ${left ? '<button class="btn btn-soft-blue" id="repeat-drill">Отработать ошибки</button>' : ''}
           ${
-            topic && !topic.completed && !testObj.isReviewBlitz && summary.pct >= 80
+            isFipiVariant
+              ? `<button class="btn btn-primary" id="btn-log-mock-score">
+                  Записать в график (${secondaryScore} / 100 б.)
+                </button>`
+              : ''
+          }
+          ${
+            topic && topic.id === testObj.topicId && !topic.completed && !testObj.isReviewBlitz && !testObj.isMistakeDrill && summary.pct >= 80
               ? `<button class="btn btn-primary" id="btn-mark-topic-done">Закрыть тему в плане ✓</button>`
               : ''
           }
@@ -897,12 +1021,13 @@ function renderActiveTestRunner(mount, subject, topic, testObj, mode = 'practice
           ({ q, res }, idx) => `
         <div class="question-card" style="padding:16px 18px;">
           <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:6px;">
-            <span style="font-weight:700; font-size:14px;">Вопрос № ${idx + 1}</span>
+            <span style="font-weight:700; font-size:14px;">Вопрос № ${idx + 1}${q.egeNumber ? ' · ЕГЭ № ' + escapeHtml(q.egeNumber) : ''}</span>
             <span class="pill-badge tabular" style="background:${res.isCorrect ? 'var(--ios-green-soft)' : res.isPartial ? 'var(--ios-amber-soft)' : 'var(--ios-red-soft)'}; color:${res.isCorrect ? 'var(--ios-green)' : res.isPartial ? 'var(--ios-amber)' : 'var(--ios-red)'};">
               ${res.earned} / ${res.maxPoints} б.
             </span>
           </div>
           <div style="font-size:15px; margin-bottom:8px;"><b>${idx + 1}.</b> ${renderRichTextWithMath(stripLeadingNumber(q.prompt))}</div>
+          ${answerComparison(q, answers[q.id])}
           ${
             q.explanation
               ? `<div style="font-size:13.5px; color:var(--text-secondary); background:var(--bg-subtle); padding:10px 12px; border-radius:10px;">
@@ -914,10 +1039,34 @@ function renderActiveTestRunner(mount, subject, topic, testObj, mode = 'practice
       `
         )
         .join('')}
+      <div class="card study-heading tabular" id="points-total">
+        <strong>Итого за тест</strong><strong>${summary.earned} из ${summary.maxPoints} б. · ${summary.pct}%</strong>
+      </div>
     `;
 
-    mount.querySelector('#btn-back-tests').onclick = () =>
-      renderTopicTestsView(mount, subject, topic);
+    mount.querySelector('#btn-back-tests').onclick = exitCallback;
+    mount.querySelector('#repeat-drill')?.addEventListener('click', drillCallback);
+
+    mount.querySelector('#btn-log-mock-score')?.addEventListener('click', (e) => {
+      const btn = e.currentTarget;
+      if (btn.disabled) return;
+      const lostNums = summary.perQuestion
+        .filter(({ res }) => !res.isCorrect)
+        .map(({ q }, i) => (q.egeNumber ? `№${q.egeNumber}` : `в.${i + 1}`));
+      const autoNotes = lostNums.length
+        ? `Потеряны баллы: ${lostNums.join(', ')}${!isFullScaleMatch ? ` (блочный вариант ${summary.earned}/${summary.maxPoints})` : ''}`
+        : `Без единой ошибки (${summary.earned}/${summary.maxPoints})`;
+      const entry = store.addMockExam({
+        subjectId: subject.id,
+        date: new Date().toISOString().slice(0, 10),
+        source: testObj.title || 'Пробник ФИПИ',
+        primaryScore: projectedPrimary,
+        notes: autoNotes
+      }, true);
+      btn.disabled = true;
+      btn.textContent = `В графике: ${entry.secondaryScore} б. ✓`;
+      showToast(`Записано в статистику пробников: ${entry.secondaryScore} из 100`);
+    });
 
     mount.querySelector('#btn-mark-topic-done')?.addEventListener('click', () => {
       store.toggleTopicCompleted(subject.id, topic.id);
@@ -926,6 +1075,31 @@ function renderActiveTestRunner(mount, subject, topic, testObj, mode = 'practice
   }
 
   drawFull();
+  mount.scrollIntoView({block:'start'});
+}
+
+function answerComparison(q, given) {
+  let answer = given;
+  let key;
+  if (q.type === 'single' || q.type === 'multiple') {
+    const choices = values => values.map(v => q.options[v]).join(' · ');
+    answer = given == null ? '' : choices([given].flat());
+    key = choices(q.type === 'single' ? [q.correctIndex] : q.correctIndices);
+  } else if (q.type === 'self_check') {
+    answer = given?.draft || (given?.score != null ? 'Самопроверка' : '');
+    key = q.rubric?.join(' · ');
+  } else if (q.type === 'sequence') {
+    key = q.correctSequence?.join('');
+  } else if (q.type === 'matching') {
+    answer = given?.join(' ');
+    key = q.correctOrder?.join(' ');
+  } else {
+    key = q.acceptedAnswers?.join(' / ') ?? q.answer;
+  }
+  return `<div class="study-muted answer-review">
+    <div>Ваш ответ · ${renderRichTextWithMath(answer || 'Пропущено')}</div>
+    <div>${q.type === 'self_check' ? 'Критерии' : 'Верный ответ'} · ${renderRichTextWithMath(key)}</div>
+  </div>`;
 }
 
 function buildAiTestPrompt(subject, topic) {
@@ -969,16 +1143,29 @@ function buildAiTestPrompt(subject, topic) {
 [ВСТАВЬ СЮДА ТЕКСТ ЗАДАНИЙ ИЛИ ОСТАВЬ ПУСТЫМ]`;
 }
 
-function openPromptPreviewModal(promptText) {
+export function openPromptPreviewModal(promptText, title = 'Промпт для ИИ') {
   openModal((sheet, close) => {
     sheet.innerHTML = `
-      <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:12px;">
-        <h3 style="margin:0; font-size:18px;">Промпт для ИИ</h3>
-        <button class="btn btn-soft btn-sm" id="pr-close">Закрыть</button>
+      <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:12px; gap:8px;">
+        <h3 style="margin:0; font-size:18px;">${escapeHtml(title)}</h3>
+        <div style="display:flex; gap:6px;">
+          <button class="btn btn-soft-blue btn-sm" id="pr-copy-btn">Копировать</button>
+          <button class="btn btn-soft btn-sm" id="pr-close">Закрыть</button>
+        </div>
       </div>
-      <textarea class="ege-input" rows="10" readonly style="font-family:var(--font-mono); font-size:12.5px;">${escapeHtml(promptText)}</textarea>
+      <textarea class="ege-input" id="pr-readonly-area" rows="11" readonly style="font-family:var(--font-mono); font-size:12.5px;">${escapeHtml(promptText)}</textarea>
     `;
     sheet.querySelector('#pr-close').onclick = close;
+    sheet.querySelector('#pr-copy-btn').onclick = () => {
+      const ta = sheet.querySelector('#pr-readonly-area');
+      if (navigator.clipboard?.writeText) {
+        navigator.clipboard.writeText(promptText).then(() => showToast('Промпт скопирован'));
+      } else {
+        ta.select();
+        document.execCommand('copy');
+        showToast('Промпт скопирован');
+      }
+    };
   });
 }
 
@@ -1028,7 +1215,53 @@ function openPasteCodeTestModal(mount, subject, topic) {
   });
 }
 
-function parseTestCodeInput(raw) {
-  const { data } = parseAiJsonLenient(raw);
-  return data;
+function isCompleteParsedQuestion(q) {
+  if (!q || typeof q !== 'object' || !String(q.prompt ?? '').trim()) return false;
+  const tp = String(q.type || '').trim().toLowerCase();
+  if (['multiple', 'multi', 'multiple_choice', 'checkbox', 'множественный', 'single', 'single_choice', 'radio', 'одиночный'].includes(tp)) {
+    return Array.isArray(q.options) && q.options.length > 0 && (
+      q.correctIndex != null || q.correctOption != null || q.correct != null ||
+      Array.isArray(q.correctIndices) || Array.isArray(q.correctOptions) || Array.isArray(q.correctAnswers)
+    );
+  }
+  if (['matching', 'match', 'соответствие'].includes(tp)) {
+    return Array.isArray(q.leftItems) && q.leftItems.length > 0 && Array.isArray(q.rightOptions) && q.rightOptions.length > 0 && q.correctOrder != null;
+  }
+  if (['sequence', 'order', 'ordering', 'хронология'].includes(tp)) {
+    return Array.isArray(q.items) && q.items.length > 0 && (q.correctSequence != null || q.answer != null);
+  }
+  if (['self_check', 'open', 'essay', 'detailed', 'развернутый'].includes(tp)) {
+    return Boolean(q.rubric || q.explanation);
+  }
+  if (['text', 'short', 'input', 'string', 'number', 'краткий'].includes(tp)) {
+    return q.acceptedAnswers != null || q.answer != null || q.correctAnswer != null;
+  }
+  // Если тип ещё не указан (оборвалось до поля type) — это явно оборванный хвост
+  return Boolean(
+    q.type && (
+      Array.isArray(q.options) || q.acceptedAnswers != null || q.answer != null ||
+      q.correctOrder != null || q.correctSequence != null || q.rubric != null
+    )
+  );
+}
+
+export function parseTestCodeInput(raw) {
+  try {
+    const { data, repaired } = parseAiJsonLenient(raw);
+    const obj = Array.isArray(data) ? { questions: data } : data;
+    if (repaired && obj && Array.isArray(obj.questions) && obj.questions.length > 1) {
+      const last = obj.questions[obj.questions.length - 1];
+      if (!isCompleteParsedQuestion(last)) {
+        obj.questions = obj.questions.slice(0, -1);
+        obj._salvagedPartial = true;
+      }
+    }
+    return obj;
+  } catch (err) {
+    const salvaged = salvageObjectsFromBrokenArray(raw).filter(isCompleteParsedQuestion);
+    if (salvaged.length > 0) {
+      return { questions: salvaged, _salvagedPartial: true };
+    }
+    throw err;
+  }
 }

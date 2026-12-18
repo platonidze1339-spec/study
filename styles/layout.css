@@ -125,7 +125,7 @@
 
 @media (max-width: 600px) {
   .subjects-grid {
-    grid-template-columns: 1fr;
+    grid-template-columns: minmax(0, 1fr);
   }
   .page-container {
     padding: 16px 16px 24px;
@@ -137,13 +137,13 @@
 
 .split-grid {
   display: grid;
-  grid-template-columns: 1.15fr 0.85fr;
+  grid-template-columns: minmax(0, 1.15fr) minmax(0, 0.85fr);
   gap: 14px;
 }
 
 @media (max-width: 720px) {
   .split-grid {
-    grid-template-columns: 1fr;
+    grid-template-columns: minmax(0, 1fr);
   }
 }
 
