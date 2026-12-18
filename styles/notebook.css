@@ -38,6 +38,7 @@
 .nb-list {padding-left:calc(24px + var(--indent)*20px)}
 .nb-bullet {left:calc(var(--indent)*20px);color:var(--ios-blue);font-weight:600;font-size:16px;line-height:26px}
 .nb-work .note-editable,.nb-work .cell-editable {white-space:pre-wrap;overflow-wrap:anywhere}
+.nb-write .note-editable:focus {overflow-anchor:none}
 .nb-work .note-editable:focus,.nb-work .cell-editable:focus {box-shadow:0 2px #007aff33}
 .nb-comment {background:#fff8df;border-left:3px solid #edba58;border-radius:6px;margin:6px 0 0 auto;padding:9px 28px 9px 12px;position:relative;white-space:pre-line;font-size:14px;max-width:440px}
 .nb-comment button {position:absolute;top:6px;right:9px}
@@ -97,6 +98,9 @@
   .nb-source iframe {height:28dvh}
 }
 @media(max-width:640px) {
+  /* A wrapped hint must not shrink the paragraph when the first letter arrives. */
+  .nb-write .note-editable:empty {position:relative}
+  .nb-write .note-editable:empty::before {position:absolute;inset-inline:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
   .nb-header .tool-btn {font-size:12px;padding:0 5px}
   .nb-header>.nb-row {width:100%;flex-wrap:nowrap;overflow-x:auto;gap:4px}
   .nb-modes {width:100%}

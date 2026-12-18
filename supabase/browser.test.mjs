@@ -107,6 +107,46 @@ async function exercise() {
     }
     await store.autoSnapshot();
     assert((await store.listSnapshots())[0].id === ids[4], 'rapid saves throttled');
+
+    // Simulate a keyboard covering the bottom of a long note. Check the live
+    // editor and scroll position across both hardware and soft-keyboard input.
+    const {renderTopicNotesEditor} = await import('./src/views/editor.js');
+    const view = document.querySelector('#view-root');
+    view.innerHTML = '<div id="note-mount"></div>';
+    const topic = {id:'typing'};
+    const blocks = Array.from({length:40}, (_,i) => ({id:'p'+i, type:'p', html:'Абзац'}));
+    blocks.at(-1).html = 'До<b>После</b>';
+    store.state.notesByTopic[topic.id] = {blocks};
+    store.sideNoteTools = true;
+    const height = Math.floor(innerHeight * 0.55);
+    Object.defineProperty(visualViewport,'height',{value:height, configurable:true});
+    renderTopicNotesEditor(view.firstElementChild, {}, topic, {});
+    const canvas = view.querySelector('#editor-canvas');
+    const field = canvas.lastElementChild.querySelector('.note-editable');
+    const tick = () => new Promise(resolve => requestAnimationFrame(resolve));
+    field.focus({preventScroll:true});
+    getSelection().collapse(field,1);
+    await tick();
+    assert(view.classList.contains('notes-keyboard'), 'keyboard open');
+    scrollBy(0, field.getBoundingClientRect().top - height + 96);
+    const start = scrollY;
+    const event = {bubbles:true, cancelable:true};
+    field.dispatchEvent(new KeyboardEvent('keydown',{...event, key:'Enter'}));
+    await tick();
+    assert(canvas.isConnected && scrollY === start, 'visible line must not move the page');
+    const next = document.activeElement;
+    assert(field.innerHTML === 'До' && next.innerHTML === '<b>После</b>' && getSelection().anchorOffset === 0,
+      'split preserves formatting and places caret at start');
+    getSelection().collapse(next,1);
+    next.dispatchEvent(new InputEvent('beforeinput',{...event, inputType:'insertParagraph'}));
+    await tick();
+    assert(canvas.children.length === 42 && store.getTopicNote(topic.id).blocks.length === 42, 'soft keyboard split saved once');
+    assert(document.activeElement.getBoundingClientRect().bottom <= height && scrollY > start && scrollY <= start + 40,
+      'only scroll enough to reveal the line above the keyboard');
+    delete visualViewport.height;
+    store.sideNoteTools = false;
+    document.querySelector('[data-nav=home]').click();
+
     await navigator.serviceWorker.ready;
     for (let i=0; i<50 && !navigator.serviceWorker.controller; i++) await wait(100);
     assert(navigator.serviceWorker.controller, 'service worker');
