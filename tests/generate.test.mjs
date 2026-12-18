@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import {generate} from '../supabase/functions/generate/provider.mjs';
+import {generate, handleStudyRequest} from '../supabase/functions/generate/provider.mjs';
 import {checkStudyResult} from '../src/utils/generate.js';
 const signal=new AbortController().signal;
 const question={type:'text',prompt:'Вопрос',acceptedAnswers:['Ответ'],egeNumber:'2'};
@@ -36,3 +36,59 @@ assert.match(issue,/404.*deepseek\/deepseek-v4-pro/);
 assert.ok(!issue.includes('fake'));
 globalThis.fetch=async()=>new Response(null,{status:404});
 assert.match((await generate('a','fake',null,signal)).error,/models — HTTP 404/);
+
+const config = {FOCUS_AI_KEY:'key-one', FOCUS_AI_KEY_2:'key-two', FOCUS_AI_MODEL_2:'other/model'};
+const route = body => handleStudyRequest(body, name => config[name], signal);
+const sent = [];
+globalThis.fetch = async (url, options) => {
+  sent.push([JSON.parse(options.body).model, options.headers.Authorization]);
+  return Response.json({choices:[{message:{content:sample}}]});
+};
+const catalog = await route({action:'models'});
+assert.deepEqual(catalog, {models:['deepseek-v4-pro','other/model'], defaultModel:'deepseek-v4-pro', warning:''});
+assert.equal(sent.length,0);
+assert.equal((await route({prompt:'test'})).content,sample);
+assert.equal((await route({prompt:'test',model:'other/model',key:'ignored'})).content,sample);
+config.FOCUS_AI_MODEL = 'custom-primary';
+assert.equal((await route({prompt:'test',model:'custom-primary'})).content,sample);
+for (const model of ['unknown',null,{},'']) assert.ok((await route({prompt:'test',model})).error);
+delete config.FOCUS_AI_KEY_2;
+assert.deepEqual((await route({action:'models'})).models,['custom-primary']);
+assert.ok((await route({prompt:'test',model:'other/model'})).error);
+config.FOCUS_AI_KEY_2 = 'key-two';
+config.FOCUS_AI_MODEL_2 = 'custom-primary';
+assert.match((await route({action:'models'})).warning,/разные ID/);
+config.FOCUS_AI_MODEL_2 = 'key-two';
+assert.ok(!JSON.stringify(await route({action:'models'})).includes('key-two'));
+assert.deepEqual(sent, [
+  ['deepseek-v4-pro','Bearer key-one'],
+  ['other/model','Bearer key-two'],
+  ['custom-primary','Bearer key-one']
+]);
+console.log('PASS model routing, separate keys, missing and stale models');
+
+// Load the actual Edge entry point with a stub runtime and auth response.
+let handler;
+Object.assign(config, {
+  SUPABASE_URL:'https://example.test', SUPABASE_ANON_KEY:'test-public',
+  FOCUS_USER_ID:'owner', FOCUS_AI_MODEL_2:'other/model'
+});
+globalThis.Deno = {env:{get:name=>config[name]},serve:fn=>{handler=fn;}};
+await import('../supabase/functions/generate/index.ts');
+const providerFetch = globalThis.fetch;
+globalThis.fetch = async (url,options) => url === 'https://example.test/auth/v1/user'
+  ? Response.json({id:options.headers.authorization === 'Bearer test-owner' ? 'owner' : 'other'})
+  : providerFetch(url,options);
+const post = (body,authorization) => handler(new Request('https://example.test/functions/v1/generate',{
+  method:'POST', headers:authorization ? {authorization} : {}, body:JSON.stringify(body)
+}));
+assert.equal((await post({action:'models'})).status,403);
+assert.equal((await post({action:'models'},'Bearer other')).status,403);
+assert.equal((await post({prompt:'test',model:'other/model'},'Bearer other')).status,403);
+const listing = await post({action:'models'},'Bearer test-owner');
+assert.deepEqual((await listing.json()).models,['custom-primary','other/model']);
+assert.equal(sent.length,3);
+const generated = await post({prompt:'test',model:'other/model'},'Bearer test-owner');
+assert.deepEqual(await generated.json(),{content:sample});
+assert.deepEqual(sent[3],['other/model','Bearer key-two']);
+console.log('PASS Edge handler, owner access and second model');

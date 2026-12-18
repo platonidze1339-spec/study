@@ -1,4 +1,4 @@
-import { generate } from './provider.mjs';
+import { handleStudyRequest } from './provider.mjs';
 
 const env = (name:string) => Deno.env.get(name);
 const headers = {'Access-Control-Allow-Origin':'*','Access-Control-Allow-Headers':'authorization, apikey, content-type',
@@ -15,5 +15,5 @@ Deno.serve(async req => {
   });
   if (!user.ok || (await user.json()).id!==owner) return reply({error:'Нет доступа к генерации.'},403);
   const body=await req.json().catch(()=>null);
-  return reply(await generate(body?.prompt,env('FOCUS_AI_KEY'),env('FOCUS_AI_MODEL'),req.signal));
+  return reply(await handleStudyRequest(body,env,req.signal));
 });

@@ -1,6 +1,6 @@
 // The build replaces this block with a content hash and the complete asset list.
 // assets:start
-const VERSION = 'DC083ECD960CF9C8C95E';
+const VERSION = 'BE02830D7C3CDAA4E0BB';
 const CORE_ASSETS = ["./assets/icons/icon.svg","./content/tests/AI_TEST_TEMPLATE.md","./content/tests/history/hist-kiev-01.test.js","./content/tests/history/hist-slavs-01.test.js","./content/tests/manifest.js","./content/tests/math/math-trig-01.test.js","./content/tests/russian/rus-accent-01.test.js","./content/tests/russian/rus-roots-01.test.js","./content/tests/social/soc-econ-01.test.js","./index.html","./manifest.webmanifest","./src/app.js","./src/store/db.js","./src/store/idb.js","./src/store/merge.js","./src/store/seed.js","./src/store/supabase.js","./src/utils/aiJsonParser.js","./src/utils/egeScale.js","./src/utils/fipiBlueprint.js","./src/utils/generate.js","./src/utils/helpers.js","./src/utils/math.js","./src/utils/studyPlan.js","./src/views/editor.js","./src/views/home.js","./src/views/mocks.js","./src/views/noteSearch.js","./src/views/noteViewport.js","./src/views/schedule.js","./src/views/settings.js","./src/views/subject.js","./src/views/tests.js","./styles/components.css","./styles/layout.css","./styles/tokens.css"];
 // assets:end
 const PREFIX = 'focus-study:' + self.registration.scope + ':';

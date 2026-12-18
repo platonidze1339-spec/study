@@ -1,7 +1,54 @@
 import { store } from '../store/db.js';
-import { mountSupabase } from '../store/supabase.js';
+import { mountSupabase, requestStudyModels, getStudyModel, setStudyModel } from '../store/supabase.js';
 import { ICONS, escapeHtml, showToast } from '../utils/helpers.js';
 import { openAddSubjectModal } from './home.js';
+
+function mountStudyModels(root) {
+  const select = root.querySelector('select');
+  const hint = root.querySelector('[role=status]');
+  const refresh = root.querySelector('button');
+  let version = 0;
+  async function loadModels() {
+    const current = ++version;
+    select.disabled = refresh.disabled = true;
+    select.replaceChildren(new Option('Загрузка…', ''));
+    hint.textContent = '';
+    try {
+      const {models, defaultModel, warning} = await requestStudyModels();
+      if (current !== version) return;
+      const selected = getStudyModel() || defaultModel;
+      select.replaceChildren(...models.map(id => new Option(id, id)));
+      if (!models.includes(selected)) {
+        const placeholder = new Option(models.length ? 'Выберите модель' : 'Нет доступных моделей', '');
+        placeholder.disabled = true;
+        select.prepend(placeholder);
+        select.value = '';
+        hint.textContent = warning || 'Прежняя модель недоступна. Выберите другую.';
+      } else {
+        select.value = selected;
+        hint.textContent = warning || (models.length === 1 ? 'Пока подключена одна модель.' : '');
+      }
+      select.disabled = !models.length || (models.length === 1 && !!select.value);
+    } catch (error) {
+      if (current !== version) return;
+      select.replaceChildren(new Option(getStudyModel() || 'Список недоступен', ''));
+      hint.textContent = error.message;
+    } finally {
+      if (current === version) refresh.disabled = false;
+    }
+  }
+  select.onchange = () => {
+    try {
+      setStudyModel(select.value);
+      hint.textContent = 'Выбор сохранён на этом устройстве.';
+    } catch {
+      showToast('Браузер заблокировал сохранение настройки');
+      loadModels();
+    }
+  };
+  refresh.onclick = loadModels;
+  return loadModels;
+}
 
 export function renderSettingsView(container) {
   const subjects = store.getSubjects();
@@ -62,6 +109,16 @@ export function renderSettingsView(container) {
           <span class="ios-switch-slider"></span>
         </label>
       </div>
+
+      <section id="study-ai" class="card" style="margin-bottom:22px;padding:18px 20px;">
+        <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;">
+          <label for="study-model" class="section-title">Модель ИИ</label>
+          <button type="button" class="section-link" aria-label="Обновить список моделей">Обновить</button>
+        </div>
+        <p style="font-size:13.5px;color:var(--text-secondary);margin:8px 0 12px;">Для тестов, карточек, пробников и заданий на этом устройстве.</p>
+        <select id="study-model" class="ege-input" aria-describedby="study-model-status" disabled></select>
+        <div id="study-model-status" role="status" style="font-size:13px;color:var(--text-secondary);margin-top:8px;overflow-wrap:anywhere;"></div>
+      </section>
 
       <section id="cloud" class="card" style="margin-bottom:22px;padding:18px 20px;"></section>
 
@@ -190,7 +247,7 @@ export function renderSettingsView(container) {
     if (container.isConnected) loadDiagnosticsAndSnapshots(container);
   };
   loadDiagnosticsAndSnapshots(container);
-  mountSupabase(container.querySelector('#cloud'), store);
+  mountSupabase(container.querySelector('#cloud'), store, mountStudyModels(container.querySelector('#study-ai')));
 
   container.querySelector('#toggle-demo-mode').addEventListener('change', async (e) => {
     const nextMode = e.target.checked ? 'demo' : 'personal';

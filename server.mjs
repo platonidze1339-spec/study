@@ -2,7 +2,7 @@ import {createServer} from 'node:http';
 import {readFile} from 'node:fs/promises';
 import {extname} from 'node:path';
 import {spawn} from 'node:child_process';
-import {generate} from './supabase/functions/generate/provider.mjs';
+import {handleStudyRequest} from './supabase/functions/generate/provider.mjs';
 
 const types={'.html':'text/html','.js':'text/javascript','.css':'text/css','.webmanifest':'application/manifest+json','.svg':'image/svg+xml','.md':'text/plain'};
 const origin='http://localhost:8080';
@@ -23,7 +23,7 @@ const server=createServer(async (req,res)=>{
       let raw='';
       req.setEncoding('utf8');
       for await(const chunk of req){raw+=chunk;if(raw.length>160000)return finish(413)}
-      const result=await generate(JSON.parse(raw).prompt,process.env.FOCUS_AI_KEY,process.env.FOCUS_AI_MODEL,abort.signal);
+      const result=await handleStudyRequest(JSON.parse(raw),name=>process.env[name],abort.signal);
       finish(200,JSON.stringify(result));
     } catch {finish(400)} finally {busy=false}
     return;
@@ -43,6 +43,7 @@ server.listen(8080,'127.0.0.1',()=>{
   if(process.argv.includes('--open')){
     const env={...process.env};
     delete env.FOCUS_AI_KEY;
+    delete env.FOCUS_AI_KEY_2;
     spawn('explorer.exe',[origin],{env,windowsHide:true}).unref();
   }
 });

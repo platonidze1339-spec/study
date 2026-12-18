@@ -5139,7 +5139,9 @@ async function syncWorkspace(choice) {
     if (cloudPending) { cloudPending = false; scheduleCloud(200); }
   }
 }
-function mountSupabase(root, store) {
+function mountSupabase(root, store, onSessionChange) {
+  let lastSession = cloudSession;
+  onSessionChange?.();
   root.innerHTML = '<h2 class="section-title">Синхронизация · Supabase</h2>' +
     '<p role="status" style="font-size:14px;margin:12px 0 4px;overflow-wrap:anywhere"></p>' +
     '<p class="cloud-detail" style="font-size:14px;margin:0 0 12px;overflow-wrap:anywhere"></p>' +
@@ -5158,6 +5160,10 @@ function mountSupabase(root, store) {
   let formKey;
   function draw() {
     if (!root.isConnected) return;
+    if (lastSession !== cloudSession) {
+      lastSession = cloudSession;
+      onSessionChange?.();
+    }
     const personal = store.mode === 'personal';
     const button = (action, label) => '<button class="btn btn-soft" value="' + action + '">' + label + '</button>';
     const text = cloudStatus || (cloudSession && personal ? 'Синхронизация включена' : '');
@@ -5244,9 +5250,28 @@ function mountSupabase(root, store) {
   };
   draw();
 }
-function requestStudyAI(prompt, signal) { return sendStudyRequest(prompt, signal); }
-async function sendStudyRequest(prompt, signal) {
-  const local = location.origin === 'http://localhost:8080';
+
+function localStudyAI() { return location.origin === 'http://localhost:8080'; }
+
+function studyModelKey() {
+  return 'study.ai.model.' + (localStudyAI() ? 'local' : projectUrl + '.' + cloudSession?.user.id);
+}
+function getStudyModel() {
+  try { return localStorage.getItem(studyModelKey()) || undefined; }
+  catch { return undefined; }
+}
+function setStudyModel(model) {
+  localStorage.setItem(studyModelKey(), model);
+}
+function requestStudyModels() {
+  return sendStudyRequest({action:'models'}, AbortSignal.timeout(15000));
+}
+function requestStudyAI(prompt, signal) {
+  return sendStudyRequest({prompt, model:getStudyModel()}, signal).then(data => data.content);
+}
+
+async function sendStudyRequest(body, signal) {
+  const local = localStudyAI();
   if (!navigator.onLine) throw Error('Для генерации нужен интернет.');
   if (!local && !cloudSession?.access_token) throw Error('Войдите в Supabase через настройки или запустите «Фокус» на ПК с ИИ.');
   const headers = {'Content-Type':'application/json'};
@@ -5254,15 +5279,18 @@ async function sendStudyRequest(prompt, signal) {
   let response;
   try {
     response = await fetch(local ? '/api/generate' : projectUrl+'/functions/v1/generate',{
-      method:'POST',headers,body:JSON.stringify({prompt}),signal:AbortSignal.any([signal,AbortSignal.timeout(250000)]),
+      method:'POST',headers,body:JSON.stringify(body),signal:AbortSignal.any([signal,AbortSignal.timeout(250000)]),
       cache:'no-store',redirect:'error'
     });
   } catch { throw Error('Проверьте интернет и доступность сервера генерации.'); }
   const data = await response.json().catch(()=>null);
-  if (!response.ok || !data?.content) throw Error(data?.error || (local ?
+  if (body.action === 'models' && response.ok && !Array.isArray(data?.models)) {
+    throw Error(local ? 'Перезапустите обновлённый сервер с ИИ.' : 'Обновите функцию generate в Supabase.');
+  }
+  if (!response.ok || data?.error || (!body.action && !data?.content)) throw Error(data?.error || (local ?
     'Откройте приложение через «Запустить с ИИ.cmd».' : 'Проверьте вход в аккаунт и публикацию функции generate.'));
-  return data.content;
-};
+  return data;
+}
 
 
 
@@ -10830,6 +10858,56 @@ function renderScheduleView(container) {
 
 // --- src\views\settings.js ---
 
+
+
+
+
+function mountStudyModels(root) {
+  const select = root.querySelector('select');
+  const hint = root.querySelector('[role=status]');
+  const refresh = root.querySelector('button');
+  let version = 0;
+  async function loadModels() {
+    const current = ++version;
+    select.disabled = refresh.disabled = true;
+    select.replaceChildren(new Option('Загрузка…', ''));
+    hint.textContent = '';
+    try {
+      const {models, defaultModel, warning} = await requestStudyModels();
+      if (current !== version) return;
+      const selected = getStudyModel() || defaultModel;
+      select.replaceChildren(...models.map(id => new Option(id, id)));
+      if (!models.includes(selected)) {
+        const placeholder = new Option(models.length ? 'Выберите модель' : 'Нет доступных моделей', '');
+        placeholder.disabled = true;
+        select.prepend(placeholder);
+        select.value = '';
+        hint.textContent = warning || 'Прежняя модель недоступна. Выберите другую.';
+      } else {
+        select.value = selected;
+        hint.textContent = warning || (models.length === 1 ? 'Пока подключена одна модель.' : '');
+      }
+      select.disabled = !models.length || (models.length === 1 && !!select.value);
+    } catch (error) {
+      if (current !== version) return;
+      select.replaceChildren(new Option(getStudyModel() || 'Список недоступен', ''));
+      hint.textContent = error.message;
+    } finally {
+      if (current === version) refresh.disabled = false;
+    }
+  }
+  select.onchange = () => {
+    try {
+      setStudyModel(select.value);
+      hint.textContent = 'Выбор сохранён на этом устройстве.';
+    } catch {
+      showToast('Браузер заблокировал сохранение настройки');
+      loadModels();
+    }
+  };
+  refresh.onclick = loadModels;
+  return loadModels;
+}
 function renderSettingsView(container) {
   const subjects = store.getSubjects();
   const profile = store.state.profile;
@@ -10889,6 +10967,16 @@ function renderSettingsView(container) {
           <span class="ios-switch-slider"></span>
         </label>
       </div>
+
+      <section id="study-ai" class="card" style="margin-bottom:22px;padding:18px 20px;">
+        <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;">
+          <label for="study-model" class="section-title">Модель ИИ</label>
+          <button type="button" class="section-link" aria-label="Обновить список моделей">Обновить</button>
+        </div>
+        <p style="font-size:13.5px;color:var(--text-secondary);margin:8px 0 12px;">Для тестов, карточек, пробников и заданий на этом устройстве.</p>
+        <select id="study-model" class="ege-input" aria-describedby="study-model-status" disabled></select>
+        <div id="study-model-status" role="status" style="font-size:13px;color:var(--text-secondary);margin-top:8px;overflow-wrap:anywhere;"></div>
+      </section>
 
       <section id="cloud" class="card" style="margin-bottom:22px;padding:18px 20px;"></section>
 
@@ -11017,7 +11105,7 @@ function renderSettingsView(container) {
     if (container.isConnected) loadDiagnosticsAndSnapshots(container);
   };
   loadDiagnosticsAndSnapshots(container);
-  mountSupabase(container.querySelector('#cloud'), store);
+  mountSupabase(container.querySelector('#cloud'), store, mountStudyModels(container.querySelector('#study-ai')));
 
   container.querySelector('#toggle-demo-mode').addEventListener('change', async (e) => {
     const nextMode = e.target.checked ? 'demo' : 'personal';

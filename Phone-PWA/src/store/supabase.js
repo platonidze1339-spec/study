@@ -323,7 +323,9 @@ async function syncWorkspace(choice) {
   }
 }
 
-export function mountSupabase(root, store) {
+export function mountSupabase(root, store, onSessionChange) {
+  let lastSession = cloudSession;
+  onSessionChange?.();
   root.innerHTML = '<h2 class="section-title">Синхронизация · Supabase</h2>' +
     '<p role="status" style="font-size:14px;margin:12px 0 4px;overflow-wrap:anywhere"></p>' +
     '<p class="cloud-detail" style="font-size:14px;margin:0 0 12px;overflow-wrap:anywhere"></p>' +
@@ -342,6 +344,10 @@ export function mountSupabase(root, store) {
   let formKey;
   function draw() {
     if (!root.isConnected) return;
+    if (lastSession !== cloudSession) {
+      lastSession = cloudSession;
+      onSessionChange?.();
+    }
     const personal = store.mode === 'personal';
     const button = (action, label) => '<button class="btn btn-soft" value="' + action + '">' + label + '</button>';
     const text = cloudStatus || (cloudSession && personal ? 'Синхронизация включена' : '');
@@ -429,9 +435,31 @@ export function mountSupabase(root, store) {
   draw();
 }
 
-export function requestStudyAI(prompt, signal) { return sendStudyRequest(prompt, signal); }
-async function sendStudyRequest(prompt, signal) {
-  const local = location.origin === 'http://localhost:8080';
+function localStudyAI() { return location.origin === 'http://localhost:8080'; }
+
+function studyModelKey() {
+  return 'study.ai.model.' + (localStudyAI() ? 'local' : projectUrl + '.' + cloudSession?.user.id);
+}
+
+export function getStudyModel() {
+  try { return localStorage.getItem(studyModelKey()) || undefined; }
+  catch { return undefined; }
+}
+
+export function setStudyModel(model) {
+  localStorage.setItem(studyModelKey(), model);
+}
+
+export function requestStudyModels() {
+  return sendStudyRequest({action:'models'}, AbortSignal.timeout(15000));
+}
+
+export function requestStudyAI(prompt, signal) {
+  return sendStudyRequest({prompt, model:getStudyModel()}, signal).then(data => data.content);
+}
+
+async function sendStudyRequest(body, signal) {
+  const local = localStudyAI();
   if (!navigator.onLine) throw Error('Для генерации нужен интернет.');
   if (!local && !cloudSession?.access_token) throw Error('Войдите в Supabase через настройки или запустите «Фокус» на ПК с ИИ.');
   const headers = {'Content-Type':'application/json'};
@@ -439,13 +467,16 @@ async function sendStudyRequest(prompt, signal) {
   let response;
   try {
     response = await fetch(local ? '/api/generate' : projectUrl+'/functions/v1/generate',{
-      method:'POST',headers,body:JSON.stringify({prompt}),signal:AbortSignal.any([signal,AbortSignal.timeout(250000)]),
+      method:'POST',headers,body:JSON.stringify(body),signal:AbortSignal.any([signal,AbortSignal.timeout(250000)]),
       cache:'no-store',redirect:'error'
     });
   } catch { throw Error('Проверьте интернет и доступность сервера генерации.'); }
   const data = await response.json().catch(()=>null);
-  if (!response.ok || !data?.content) throw Error(data?.error || (local ?
+  if (body.action === 'models' && response.ok && !Array.isArray(data?.models)) {
+    throw Error(local ? 'Перезапустите обновлённый сервер с ИИ.' : 'Обновите функцию generate в Supabase.');
+  }
+  if (!response.ok || data?.error || (!body.action && !data?.content)) throw Error(data?.error || (local ?
     'Откройте приложение через «Запустить с ИИ.cmd».' : 'Проверьте вход в аккаунт и публикацию функции generate.'));
-  return data.content;
-};
+  return data;
+}
 

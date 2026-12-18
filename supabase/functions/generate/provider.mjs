@@ -1,6 +1,31 @@
 export const base = 'https://api-key.shop/v1';
 export const defaultModel = 'deepseek-v4-pro';
 
+// Keep the model/key pairs on the server. Older clients omit model.
+export async function handleStudyRequest(body, env, signal) {
+  const primary = env('FOCUS_AI_MODEL')?.trim() || defaultModel;
+  const secondary = env('FOCUS_AI_MODEL_2')?.trim();
+  const firstKey = env('FOCUS_AI_KEY')?.trim();
+  const secondKey = env('FOCUS_AI_KEY_2')?.trim();
+  const valid = id => id && /^[a-z0-9._:/@+-]{1,160}$/i.test(id) &&
+    ![firstKey,secondKey].some(key => key && id.includes(key));
+  const models = [];
+  if (firstKey && valid(primary)) models.push(primary);
+  if (secondKey && valid(secondary) && secondary !== primary) models.push(secondary);
+  if (body?.action === 'models') {
+    const warning = !firstKey || !valid(primary) ? 'Проверьте FOCUS_AI_KEY и FOCUS_AI_MODEL.' :
+      secondary && secondary === primary ? 'Укажите разные ID моделей.' :
+      (secondary || secondKey) && models.length < 2 ? 'Проверьте FOCUS_AI_MODEL_2 и FOCUS_AI_KEY_2.' : '';
+    return {models, defaultModel:models.includes(primary) ? primary : null, warning};
+  }
+  const model = body?.model === undefined ? primary : body.model;
+  if (!models.includes(model)) {
+    if (model === primary) return {error:'Проверьте FOCUS_AI_KEY и FOCUS_AI_MODEL на сервере.'};
+    return {error:'Модель недоступна. Выберите другую в настройках.'};
+  }
+  return generate(body?.prompt, model === primary ? firstKey : secondKey, model, signal);
+}
+
 export async function listModels(key) {
   try {
     const res = await fetch(base+'/models', {

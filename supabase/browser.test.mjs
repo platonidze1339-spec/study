@@ -15,6 +15,42 @@ async function exercise() {
     for (let i=0; i<100 && !document.querySelector('[data-nav]'); i++) await wait(100);
     document.querySelector('[data-nav=settings]').click();
     assert(document.querySelector('#cloud'), 'settings');
+    // Simulate sign-in in demo mode without contacting Supabase or the paid API.
+    const originalFetch = window.fetch;
+    const {requestStudyAI} = await import('./src/store/supabase.js');
+    const session = value => window.dispatchEvent(new StorageEvent('storage',{
+      key:'study.session.https://ozqjetdcpgzoeprgsjvg.supabase.co', newValue:JSON.stringify(value)
+    }));
+    let models = ['first','second'];
+    window.fetch = async (url, options) => {
+      if (!String(url).endsWith('/functions/v1/generate')) return originalFetch(url, options);
+      assert(options.headers.Authorization === 'Bearer browser-test', 'AI authorization');
+      const body = JSON.parse(options.body);
+      return Response.json(body.action === 'models' ? {models,defaultModel:'first'} : {content:body.model});
+    };
+    const selector = () => document.querySelector('#study-model');
+    const waitForModels = async () => {
+      for (let i=0; i<100 && document.querySelector('#study-ai button').disabled; i++) await wait(20);
+    };
+    session({user:{id:'tester'},access_token:'browser-test'});
+    await waitForModels();
+    assert(selector().value === 'first' && !selector().disabled, 'default model');
+    selector().value = 'second';
+    selector().dispatchEvent(new Event('change'));
+    document.querySelector('[data-nav=home]').click();
+    document.querySelector('[data-nav=settings]').click();
+    await waitForModels();
+    assert(selector().value === 'second', 'saved model');
+    assert(await requestStudyAI('test',new AbortController().signal) === 'second', 'generation model');
+    models = ['first'];
+    document.querySelector('#study-ai button').click();
+    await waitForModels();
+    assert(!selector().disabled && !selector().value, 'removed model must be reselected');
+    selector().value = 'first';
+    selector().dispatchEvent(new Event('change'));
+    assert(await requestStudyAI('test',new AbortController().signal) === 'first', 'switch back');
+    session(null);
+    window.fetch = originalFetch;
     const toggle = document.querySelector('#toggle-sync-strip');
     toggle.click();
     assert(document.querySelector('.sync-strip').hidden, 'status should hide');
