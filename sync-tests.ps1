@@ -40,6 +40,7 @@ $utf8NoBom = [System.Text.UTF8Encoding]::new($false)
 $moduleOrder = @(
   'src\utils\helpers.js',
   'src\utils\aiJsonParser.js',
+  'src\utils\studyPlan.js',
   'src\utils\math.js',
   'src\utils\egeScale.js',
   'src\utils\fipiBlueprint.js',

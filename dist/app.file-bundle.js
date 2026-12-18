@@ -1060,6 +1060,55 @@ function enrichJsonError(err, text) {
 }
 
 
+// --- src\utils\studyPlan.js ---
+
+
+const planExamples = {
+  history: '«Древняя Русь до раздробленности» → «Правление первых князей от Рюрика до Святослава»',
+  math: '«Алгебра» → «Уравнения и системы уравнений»',
+  russian: '«Орфография» → «Правописание корней»',
+  social: '«Экономика» → «Рынок, спрос и предложение»'
+};
+function buildPlanPrompt(subject, withSubtopics = false) {
+  const scale = planExamples[subject.id];
+  const topic = { title: 'Название темы' };
+  if (withSubtopics) topic.subtopics = ['Первая подтема', 'Вторая подтема'];
+  const example = { subjectId: subject.id, modules: [{ title: 'Название модуля', topics: [topic] }] };
+  return `Составь компактный план подготовки к ЕГЭ по предмету «${subject.name}». Охвати все основные разделы актуального кодификатора ФИПИ.
+Модуль — крупный раздел курса или исторический период. Ориентир на весь курс — 6–10 модулей, в каждом по 3–5 крупных тем. Если материала меньше, сократи план.
+Тема объединяет несколько связанных пунктов кодификатора. Практику включай в соответствующие темы. Не выделяй отдельные факты, правила, примеры и номера заданий в самостоятельные темы.${scale ? `\nПример масштаба (модуль → одна из его тем): ${scale}.` : ''}
+Расположи темы в порядке изучения. Используй короткие названия без нумерации и повторов.
+${withSubtopics ? 'Для каждой темы добавь 2–3 подтемы в массиве subtopics. Используй только строки без дальнейшего вложения.' : 'Для каждой темы укажи только title. Пропусти подтемы, не переноси их в список тем или в названия.'}
+Верни только JSON по образцу, сохрани subjectId и замени все примерные названия.
+${JSON.stringify(example)}`;
+}
+function parseStudyPlan(raw, subjectId, withSubtopics) {
+  let data;
+  try { data = parseAiJsonLenient(raw).data; }
+  catch { throw new Error('Проверьте, что скопировали весь JSON из ответа ИИ.'); }
+  if (data?.subjectId != null && data.subjectId !== subjectId) {
+    throw new Error('Этот план создан для другого предмета.');
+  }
+  function list(value, label) {
+    if (!Array.isArray(value) || !value.length) throw new Error(`Нужен непустой список ${label}.`);
+    return value;
+  }
+  function title(value, label) {
+    if (typeof value !== 'string' || !value.trim()) throw new Error(`Проверьте название ${label}.`);
+    return value.trim().replace(/\s+/g, ' ');
+  }
+  return list(data?.modules, 'модулей (modules)').map(m => ({
+    title: title(m?.title, 'модуля'),
+    topics: list(m.topics, 'тем (topics)').map(t => ({
+      title: title(t?.title, 'темы'),
+      subtopics: withSubtopics
+        ? list(t.subtopics, 'подтем (subtopics) или отключите подтемы').map(s => title(s, 'подтемы'))
+        : []
+    }))
+  }));
+}
+
+
 // --- src\utils\math.js ---
 
 // Офлайн-конвертер LaTeX-формул в нативный W3C MathML (работает в Safari iOS и Chrome без внешних CDN)
@@ -4030,6 +4079,12 @@ class StudyStore {
   addTopic(subjectId, { title, module, parentId, makeActive = false }) {
     const subj = this.getSubject(subjectId);
     if (!subj || !title.trim()) return null;
+    const topic = this.insertTopic(subj, { title, module, parentId, makeActive });
+    if (topic) this.save(false, true);
+    return topic;
+  }
+
+  insertTopic(subj, { title, module, parentId, makeActive }) {
     const parent = parentId && subj.topics.find(t => t.id === parentId && !t.parentId);
     if (parentId && !parent) return null;
     const newTopic = {
@@ -4045,8 +4100,33 @@ class StudyStore {
       : t.module === newTopic.module);
     subj.topics.splice(last < 0 ? subj.topics.length : last + 1, 0, newTopic);
     if (makeActive || !subj.activeTopicId) subj.activeTopicId = newTopic.id;
-    this.save(false, true);
     return newTopic;
+  }
+
+  importStudyPlan(subjectId, modules) {
+    const subject = this.getSubject(subjectId);
+    if (!subject) throw new Error('Предмет не найден.');
+    const draft = { ...subject, topics: [...subject.topics] };
+    const key = name => name.trim().replace(/\s+/g, ' ').toLowerCase();
+    const moduleNames = new Map(draft.topics.map(t => [key(t.module), t.module]));
+    for (const group of modules) {
+      const module = moduleNames.get(key(group.title)) ?? group.title;
+      moduleNames.set(key(module), module);
+      const ensureTopic = (title, parentId = null) =>
+        draft.topics.find(t => t.module === module && (t.parentId || null) === parentId &&
+          key(t.title) === key(title)) || this.insertTopic(draft, { title, module, parentId });
+      for (const topic of group.topics) {
+        const parent = ensureTopic(topic.title);
+        for (const child of topic.subtopics) ensureTopic(child, parent.id);
+      }
+    }
+    const added = draft.topics.length - subject.topics.length;
+    if (added) {
+      subject.topics = draft.topics;
+      subject.activeTopicId = draft.activeTopicId;
+      this.save(false, true);
+    }
+    return added;
   }
 
   deleteTopic(subjectId, topicId) {
@@ -4209,12 +4289,28 @@ class StudyStore {
   }
 
   getTestsForTopic(subjectId, topicId) {
-    const fromCode = CODE_TESTS.filter(
-      (t) => t.subjectId === subjectId && t.topicId === topicId && !this.isFipiTest(t)
-    ).map((t) => ({ ...t, source: 'code' }));
+    return this.getTestsForTopics(subjectId, new Set([topicId]));
+  }
+
+  getTestsForModule(subjectId, topicId) {
+    const topics = this.getSubject(subjectId)?.topics || [];
+    const current = topics.find(t => t.id === topicId);
+    if (!current) return [];
+    const ids = new Set([current.id]);
+    if (current.module) {
+      for (const t of topics) if (t.module === current.module) ids.add(t.id);
+    }
+    const order = new Map([...ids].map((id, i) => [id, i]));
+    return this.getTestsForTopics(subjectId, ids)
+      .sort((a, b) => order.get(a.topicId) - order.get(b.topicId));
+  }
+
+  getTestsForTopics(subjectId, topicIds) {
+    const matches = t => t.subjectId === subjectId && topicIds.has(t.topicId) && !this.isFipiTest(t);
+    const fromCode = CODE_TESTS.filter(matches).map((t) => ({ ...t, source: 'code' }));
 
     const fromCustom = (this.state.customTests || [])
-      .filter((t) => t.subjectId === subjectId && t.topicId === topicId && !this.isFipiTest(t))
+      .filter(matches)
       .map((t) => ({ ...t, source: 'custom' }));
 
     // Исключаем дубли по id, если один и тот же тест вставлен и файлом, и кодом
@@ -4284,6 +4380,20 @@ class StudyStore {
   deleteCustomTest(testId) {
     this.state.customTests = (this.state.customTests || []).filter((t) => t.id !== testId);
     this.save(false, true);
+  }
+
+  clearNumberDrills(subjectId, ids) {
+    this.state.customTests = (this.state.customTests || []).filter(t =>
+      t.subjectId !== subjectId || t.fipiKind !== 'number_drill' || !ids.has(t.id));
+    this.save(false, true);
+  }
+
+  clearMistakes(subjectId, silent = false) {
+    const mistakes = this.state.mistakes || [];
+    const remaining = subjectId === null ? [] : mistakes.filter(m => m.subjectId !== subjectId);
+    if (remaining.length === mistakes.length) return;
+    this.state.mistakes = remaining;
+    this.save(silent, true);
   }
 
   recordTestAttempt({ testId, subjectId, topicId, earned, maxPoints, wrongQuestions = [] }) {
@@ -6568,6 +6678,31 @@ function stripLeadingNumber(text = '') {
 function stripLeadingLetter(text = '') {
   return String(text ?? '').replace(/^\s*[А-ЯЁA-Z]\s*[.)]\s*/i, '');
 }
+function mistakeBankCard(subject, count) {
+  if (!count) return '';
+  return `
+    <div class="card study-actions" data-mistake-bank style="margin-bottom:16px;justify-content:space-between;border-color:rgba(255,59,48,.22)">
+      <div>
+        <div style="font-weight:650;color:var(--ios-red)">Банк ошибок · ${escapeHtml(subject.shortName || subject.name)} · ${count} вопр.</div>
+        <div class="study-muted">Для закрытия ошибки ответьте верно два раза подряд.</div>
+      </div>
+      <div class="study-actions">
+        <button class="btn btn-sm" style="background:var(--ios-red);color:white" data-drill-mistakes>Отработать</button>
+        <button class="btn btn-soft btn-sm" data-clear-mistakes>Очистить отработки</button>
+      </div>
+    </div>`;
+}
+function bindClearMistakes(container, subject, onCleared) {
+  container.querySelector('[data-clear-mistakes]')?.addEventListener('click', event => {
+    event.stopPropagation();
+    const scope = subject ? `по предмету «${subject.name}»` : 'по всем предметам';
+    const count = store.state.mistakes.filter(m => !subject || m.subjectId === subject.id).length;
+    if (!count || !confirm(`Очистить отработки ${scope}? Из банка ошибок исчезнут все вопросы в этом списке (${count}). Тесты и результаты сохранятся.`)) return;
+    store.clearMistakes(subject ? subject.id : null, Boolean(onCleared));
+    onCleared?.();
+    showToast('Отработки очищены');
+  });
+}
 function renderTopicTestsView(mount, subject, topic, options = {}) {
   // 1. Запуск «Сборного блица по закрытым темам»
   if (options.runBlitz) {
@@ -6588,7 +6723,7 @@ function renderTopicTestsView(mount, subject, topic, options = {}) {
       const mistakeTest = {
         id: `mistakes_${subject.id}`,
         subjectId: subject.id,
-        topicId: topic?.id,
+        topicId: null,
         isMistakeDrill: true,
         title: `Работа над ошибками · ${subject.shortName || subject.name}`,
         description: 'Вопросы удаляются из банка ошибок после 2 верных ответов подряд.',
@@ -6599,16 +6734,21 @@ function renderTopicTestsView(mount, subject, topic, options = {}) {
     }
   }
 
-  const tests = topic ? store.getTestsForTopic(subject.id, topic.id) : [];
+  if (!topic) {
+    mount.innerHTML = '<div class="empty-state">Добавьте тему в план, чтобы создавать тесты.</div>';
+    return;
+  }
+  const tests = store.getTestsForModule(subject.id, topic.id);
+  const topicsById = new Map(subject.topics.map(t => [t.id, t]));
   const subjectMistakes = (store.state.mistakes || []).filter((m) => m.subjectId === subject.id);
   const canRunSubjectBlitz = Boolean(store.buildClosedTopicsBlitzTest(subject.id, 1));
 
   mount.innerHTML = `
     <div style="display:flex; align-items:center; justify-content:space-between; gap:10px; margin-bottom:14px; flex-wrap:wrap;">
       <div>
-        <div style="font-size:16px; font-weight:650;">Тесты по текущей теме</div>
+        <div style="font-size:16px; font-weight:650;">Тесты модуля · ${escapeHtml(topic?.module || 'Основной план')}</div>
         <div style="font-size:13px; color:var(--text-secondary);">
-          Поддержка формул <code>$...$</code>, кодовых файлов и вставки JSON от ИИ
+          ${tests.length && tests[0].topicId !== topic.id ? 'В выбранной теме пока нет тестов. Ниже — тесты других тем модуля.' : 'Новые тесты добавляются в выбранную тему.'}
         </div>
       </div>
 
@@ -6632,19 +6772,7 @@ function renderTopicTestsView(mount, subject, topic, options = {}) {
       </div>
     </div>
 
-    ${
-      subjectMistakes.length > 0
-        ? `
-      <div class="card" style="margin-bottom:14px; padding:14px 16px; display:flex; align-items:center; justify-content:space-between; gap:12px; border-color:rgba(255,59,48,0.22); background:#FFF9F9;">
-        <div>
-          <div style="font-weight:650; font-size:15px; color:var(--ios-red);">Банк ошибок предмета: ${subjectMistakes.length} вопр.</div>
-          <div style="font-size:12.5px; color:var(--text-secondary);">Закрой ошибки в режиме тренировки с разбором</div>
-        </div>
-        <button class="btn btn-sm" style="background:var(--ios-red); color:#fff;" id="btn-drill-mistakes">Отработать</button>
-      </div>
-    `
-        : ''
-    }
+    ${mistakeBankCard(subject, subjectMistakes.length)}
 
     ${
       tests.length === 0
@@ -6653,9 +6781,9 @@ function renderTopicTestsView(mount, subject, topic, options = {}) {
         <div class="empty-icon" style="background:${subject.softBg}; color:${subject.color};">
           ${ICONS.code}
         </div>
-        <div style="font-size:17px; font-weight:650;">Для этой темы пока нет тестов</div>
+        <div style="font-size:17px; font-weight:650;">В этом модуле пока нет тестов</div>
         <p style="margin:0; font-size:14px; color:var(--text-secondary); max-width:450px;">
-          Тема «${escapeHtml(topic?.title || '')}» пока пуста. Нажмите «Создать тест» или импортируйте готовый JSON.
+          Создайте тест для темы «${escapeHtml(topic?.title || '')}» или импортируйте готовый JSON.
         </p>
         <div style="display:flex; gap:8px; margin-top:8px; flex-wrap:wrap; justify-content:center;">
           <button class="btn btn-soft-blue btn-sm" id="btn-empty-copy-ai">Скопировать промпт темы</button>
@@ -6666,10 +6794,17 @@ function renderTopicTestsView(mount, subject, topic, options = {}) {
         : `
       <div style="display:flex; flex-direction:column; gap:12px;">
         ${tests
-          .map((t) => {
+          .map((t, i) => {
+            const origin = topicsById.get(t.topicId);
+            const heading = i && tests[i - 1].topicId === t.topicId ? '' : `
+              <h2 class="test-topic-heading">
+                ${origin.id === topic.id ? '<span class="micro-tag current-tag">Текущая тема</span>' : ''}
+                ${escapeHtml(origin.title)}
+              </h2>`;
             const best = store.getBestAttempt(t.id);
             const maxPts = (t.questions || []).reduce((s, q) => s + (Number(q.points) || 1), 0);
             return `
+              ${heading}
               <div class="card">
                 <div style="display:flex; align-items:flex-start; justify-content:space-between; gap:12px;">
                   <div>
@@ -6707,11 +6842,11 @@ function renderTopicTestsView(mount, subject, topic, options = {}) {
                   <div style="display:flex; align-items:center; gap:8px;">
                     ${
                       t.source === 'custom'
-                        ? `<button class="icon-btn" style="width:32px;height:32px;color:var(--ios-red);" data-del-test="${t.id}" title="Удалить тест">${ICONS.trash}</button>`
+                        ? `<button class="icon-btn" style="width:32px;height:32px;color:var(--ios-red);" data-del-test="${escapeHtml(t.id)}" title="Удалить тест">${ICONS.trash}</button>`
                         : ''
                     }
-                    <button class="btn btn-soft btn-sm" data-run-test="${t.id}" data-mode="exam">Экзамен</button>
-                    <button class="btn btn-primary btn-sm" data-run-test="${t.id}" data-mode="practice">Тренировка →</button>
+                    <button class="btn btn-soft btn-sm" data-run-test="${escapeHtml(t.id)}" data-mode="exam">Экзамен</button>
+                    <button class="btn btn-primary btn-sm" data-run-test="${escapeHtml(t.id)}" data-mode="practice">Тренировка →</button>
                   </div>
                 </div>
               </div>
@@ -6754,7 +6889,8 @@ function renderTopicTestsView(mount, subject, topic, options = {}) {
   mount.querySelector('#btn-paste-test-code')?.addEventListener('click', openPasteHandler);
   mount.querySelector('#btn-empty-paste')?.addEventListener('click', openPasteHandler);
 
-  mount.querySelector('#btn-drill-mistakes')?.addEventListener('click', () => {
+  bindClearMistakes(mount, subject);
+  mount.querySelector('[data-drill-mistakes]')?.addEventListener('click', () => {
     renderTopicTestsView(mount, subject, topic, { runMistakes: true });
   });
 
@@ -6776,7 +6912,10 @@ function renderTopicTestsView(mount, subject, topic, options = {}) {
       const mode = btn.getAttribute('data-mode');
       const testObj = tests.find((x) => x.id === tid);
       if (testObj) {
-        renderActiveTestRunner(mount, subject, topic, testObj, mode);
+        renderActiveTestRunner(mount, subject, topicsById.get(testObj.topicId), testObj, mode, {
+          onExit: () => renderTopicTestsView(mount, subject, topic),
+          onDrillMistakes: () => renderTopicTestsView(mount, subject, topic, { runMistakes: true })
+        });
       }
     });
   });
@@ -6988,10 +7127,12 @@ function renderActiveTestRunner(mount, subject, topic, testObj, mode = 'practice
             </span>
             <h3 style="margin:6px 0 0; font-size:18px;">${escapeHtml(testObj.title)}</h3>
           </div>
-          ${testObj.isMistakeDrill
-            ? '<p class="study-muted">Ответьте на все вопросы. Два верных ответа подряд в разных попытках уберут вопрос из банка ошибок.</p>'
-            : `<button class="btn btn-soft btn-sm" id="btn-exit-test">${escapeHtml(exitLabel)}</button>`}
+          <div class="study-actions">
+            <button class="btn btn-soft btn-sm" id="btn-exit-test">${escapeHtml(exitLabel)}</button>
+            ${testObj.isMistakeDrill ? '<button class="btn btn-soft btn-sm" data-clear-mistakes>Очистить отработки</button>' : ''}
+          </div>
         </div>
+        ${testObj.isMistakeDrill ? '<p class="study-muted">Два верных ответа подряд в разных попытках уберут вопрос из банка ошибок. При выходе незавершённая попытка не учитывается.</p>' : ''}
 
         ${
           questions.length > 1
@@ -7015,6 +7156,7 @@ function renderActiveTestRunner(mount, subject, topic, testObj, mode = 'practice
     `;
 
     mount.querySelector('#btn-exit-test')?.addEventListener('click', exitCallback);
+    if (testObj.isMistakeDrill) bindClearMistakes(mount, subject, exitCallback);
 
     bindNavJumps(mount);
     bindEventsWithin(mount);
@@ -7423,9 +7565,9 @@ function renderActiveTestRunner(mount, subject, topic, testObj, mode = 'practice
         }
         ${
           testObj.isMistakeDrill
-            ? `<p class="study-muted">Ошибок в попытке · ${summary.wrongCount}<br>Осталось на отработке · ${left}</p>`
+            ? `<p class="study-muted">Ошибок в попытке · ${summary.wrongCount}<br><span data-drill-status>Осталось на отработке · ${left}</span></p>`
             : summary.wrongCount > 0
-            ? `<div style="font-size:13px; color:var(--ios-red); margin-top:6px;">
+            ? `<div data-drill-status style="font-size:13px; color:var(--ios-red); margin-top:6px;">
                 На повторение в банк ошибок · ${summary.wrongCount}
               </div>`
             : `<div style="font-size:13px; color:var(--ios-green); margin-top:6px;">Идеально! Ошибок нет.</div>`
@@ -7433,7 +7575,8 @@ function renderActiveTestRunner(mount, subject, topic, testObj, mode = 'practice
 
         <div style="display:flex; gap:10px; justify-content:center; margin-top:18px; flex-wrap:wrap;">
           <button class="btn btn-soft" id="btn-back-tests">${escapeHtml(runnerOpts.backResultsLabel || 'К тестам')}</button>
-          ${left ? '<button class="btn btn-soft-blue" id="repeat-drill">Отработать ошибки</button>' : ''}
+          ${left ? `<button class="btn btn-soft-blue" id="repeat-drill">Отработать ошибки</button>
+            <button class="btn btn-soft btn-sm" data-clear-mistakes>Очистить отработки</button>` : ''}
           ${
             isFipiVariant
               ? `<button class="btn btn-primary" id="btn-log-mock-score">
@@ -7443,7 +7586,7 @@ function renderActiveTestRunner(mount, subject, topic, testObj, mode = 'practice
           }
           ${
             topic && topic.id === testObj.topicId && !topic.completed && !testObj.isReviewBlitz && !testObj.isMistakeDrill && summary.pct >= 80
-              ? `<button class="btn btn-primary" id="btn-mark-topic-done">Закрыть тему в плане ✓</button>`
+              ? `<button class="btn btn-primary" id="btn-mark-topic-done" style="white-space:normal">Закрыть тему «${escapeHtml(topic.title)}» ✓</button>`
               : ''
           }
         </div>
@@ -7480,6 +7623,12 @@ function renderActiveTestRunner(mount, subject, topic, testObj, mode = 'practice
 
     mount.querySelector('#btn-back-tests').onclick = exitCallback;
     mount.querySelector('#repeat-drill')?.addEventListener('click', drillCallback);
+    bindClearMistakes(mount, subject, () => {
+      mount.querySelector('#repeat-drill')?.remove();
+      mount.querySelector('[data-clear-mistakes]')?.remove();
+      const status = mount.querySelector('[data-drill-status]');
+      if (status) status.textContent = 'Отработки очищены';
+    });
 
     mount.querySelector('#btn-log-mock-score')?.addEventListener('click', (e) => {
       const btn = e.currentTarget;
@@ -7704,6 +7853,7 @@ function parseTestCodeInput(raw) {
 
 
 
+
 const SUBJECT_PALETTE = [
   { color: '#5856D6', label: 'Индиго' },
   { color: '#007AFF', label: 'Синий' },
@@ -7894,7 +8044,7 @@ function renderHomeView(container, nav) {
             </span>
           </div>
 
-          <div class="card card-interactive" id="card-mistakes-vault" style="padding: 14px 18px; display:flex; align-items:center; justify-content:space-between; gap:12px;">
+          <div class="card card-interactive study-actions" id="card-mistakes-vault" style="padding: 14px 18px; justify-content:space-between;">
             <div>
               <div style="font-size:15px; font-weight:650; margin-bottom:2px;">Банк ошибок</div>
               <div style="font-size:13px; color:var(--text-secondary);">
@@ -7908,6 +8058,7 @@ function renderHomeView(container, nav) {
             <span class="pill-badge tabular" style="background:${mistakesCount > 0 ? 'var(--ios-red-soft)' : 'var(--ios-green-soft)'}; color:${mistakesCount > 0 ? 'var(--ios-red)' : 'var(--ios-green)'};">
               ${mistakesCount}
             </span>
+            ${mistakesCount ? '<button class="btn btn-soft btn-sm" data-clear-mistakes>Очистить отработки</button>' : ''}
           </div>
         </div>
       </div>
@@ -7983,6 +8134,7 @@ function renderHomeView(container, nav) {
     });
   });
 
+  bindClearMistakes(container, null);
   container.querySelector('#card-mistakes-vault')?.addEventListener('click', () => {
     if (mistakesCount === 0) {
       showToast('Ошибок пока нет — реши любой тест во вкладке предмета');
@@ -8069,7 +8221,7 @@ function renderCleanPersonalWelcomeCard(subject) {
 
 function renderResumeCard(subject, topic) {
   const hasNote = Boolean(store.getTopicNote(topic.id));
-  const testsCount = store.getTestsForTopic(subject.id, topic.id).length;
+  const testsCount = store.getTestsForModule(subject.id, topic.id).length;
   const topicIndex = subject.topics.findIndex((t) => t.id === topic.id) + 1;
 
   return `
@@ -8084,7 +8236,7 @@ function renderResumeCard(subject, topic) {
 
       <div>
         <h2 class="resume-topic-title">${escapeHtml(topic.title)}</h2>
-        <p class="resume-meta">${escapeHtml(topic.module)} · ${hasNote ? 'Конспект начат' : 'Конспект чист'} · Тестов: ${testsCount}</p>
+        <p class="resume-meta">${escapeHtml(topic.module)} · ${hasNote ? 'Конспект начат' : 'Конспект чист'} · Тестов в модуле: ${testsCount}</p>
       </div>
 
       <div class="resume-actions">
@@ -8256,7 +8408,7 @@ function renderSubjectView(container, nav, viewState) {
   const activeIdx = activeTopic ? subject.topics.findIndex((t) => t.id === activeTopic.id) : -1;
 
   const noteExists = activeTopic ? Boolean(store.getTopicNote(activeTopic.id)) : false;
-  const topicTests = activeTopic ? store.getTestsForTopic(subject.id, activeTopic.id) : [];
+  const moduleTests = activeTopic ? store.getTestsForModule(subject.id, activeTopic.id) : [];
   const topicCards = activeTopic ? store.getFlashcards(activeTopic.id) : [];
 
   container.innerHTML = `
@@ -8294,7 +8446,7 @@ function renderSubjectView(container, nav, viewState) {
           Конспект ${noteExists ? '•' : ''}
         </button>
         <button class="segment-btn ${subTab === 'tests' ? 'active' : ''}" data-subtab="tests">
-          Тесты <span class="tabular" style="opacity:0.65;">${topicTests.length}</span>
+          Тесты <span class="tabular" style="opacity:0.65;">${moduleTests.length}</span>
         </button>
         <button class="segment-btn ${subTab === 'cards' ? 'active' : ''}" data-subtab="cards">
           Карточки <span class="tabular" style="opacity:0.65;">${topicCards.length}</span>
@@ -8415,10 +8567,11 @@ function renderPlanSubTab(mount, subject, activeTopic, nav) {
         <div>
           <div style="font-size:15px; font-weight:650;">Маршрут изучения</div>
           <div style="font-size:13px; color:var(--text-secondary);">
-            В каждой теме и подтеме свои конспект, тесты и карточки.
+            Тесты доступны из любой темы модуля. Конспекты и карточки у каждой темы свои.
           </div>
         </div>
         <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
+          <button class="btn btn-soft-blue btn-sm" id="plan-ai">План ЕГЭ с ИИ</button>
           <button class="btn btn-soft btn-sm" id="plan-search">Поиск в конспектах</button>
           ${
             canBlitz
@@ -8546,6 +8699,7 @@ function renderPlanSubTab(mount, subject, activeTopic, nav) {
   `;
 
   mount.querySelector('#plan-search').onclick = () => openNoteSearch(nav, subject);
+  mount.querySelector('#plan-ai').onclick = () => openStudyPlanModal(subject);
   mount.querySelectorAll('[data-module-add]').forEach(btn => {
     btn.onclick = () => openAddTopicModal(subject, groups[btn.dataset.moduleAdd].module);
   });
@@ -8606,6 +8760,90 @@ function renderPlanSubTab(mount, subject, activeTopic, nav) {
       store.deleteTopic(subject.id, id);
       showToast('Тема удалена из плана');
     });
+  });
+}
+
+function openStudyPlanModal(subject) {
+  openModal((sheet, close) => {
+    sheet.innerHTML = `
+      <div style="display:flex;align-items:center;justify-content:space-between;gap:10px">
+        <h3 style="margin:0;font-size:18px">План ЕГЭ · ${escapeHtml(subject.name)}</h3>
+        <button class="btn btn-soft btn-sm" id="plan-close">Закрыть</button>
+      </div>
+      <div style="display:grid;grid-template-columns:minmax(0,1fr);gap:12px;margin-top:16px;font-size:14px">
+        <label style="display:flex;align-items:center;gap:8px">
+          <input type="checkbox" id="plan-children" style="width:20px;height:20px">
+          Добавить по 2–3 подтемы к каждой теме
+        </label>
+        <details><summary>Посмотреть промпт</summary>
+          <textarea class="ege-input" aria-label="Промпт ИИ" readonly rows="6" id="plan-text"></textarea>
+        </details>
+        <button class="btn btn-soft-blue" id="plan-copy">Скопировать промпт</button>
+        <label for="plan-response">Отправьте промпт в чат с ИИ и вставьте сюда ответ в формате JSON.</label>
+        <textarea class="ege-input" id="plan-response" rows="5" placeholder="Ответ ИИ"></textarea>
+        <div style="color:var(--text-secondary)" id="plan-info"></div>
+        <div aria-live="polite" id="plan-preview" style="overflow-wrap:anywhere"></div>
+        <button class="btn btn-primary" id="plan-submit">Проверить план</button>
+      </div>`;
+    const find = selector => sheet.querySelector(selector);
+    const toggle = find('#plan-children');
+    const prompt = find('#plan-text');
+    const response = find('#plan-response');
+    const preview = find('#plan-preview');
+    const submit = find('#plan-submit');
+    const preference = 'focus.planSubtopics';
+    try { toggle.checked = localStorage.getItem(preference) === 'true'; } catch {}
+    let modules;
+    function resetPreview() {
+      modules = null;
+      preview.textContent = '';
+      submit.textContent = 'Проверить план';
+      submit.disabled = !response.value.trim();
+    }
+    function updatePrompt() {
+      prompt.value = buildPlanPrompt(subject, toggle.checked);
+      find('#plan-info').textContent = 'Существующие темы и прогресс сохранятся. Совпадения внутри модуля пропускаются.' +
+        (toggle.checked ? '' : ' Подтемы из ответа не добавятся.');
+      resetPreview();
+    }
+    updatePrompt();
+    toggle.onchange = () => {
+      try { localStorage.setItem(preference, String(toggle.checked)); } catch {}
+      updatePrompt();
+    };
+    find('#plan-close').onclick = close;
+    find('#plan-copy').onclick = async () => {
+      try {
+        await navigator.clipboard.writeText(prompt.value);
+        showToast('Промпт плана скопирован');
+      } catch {
+        find('details').open = true;
+        prompt.focus();
+        prompt.select();
+        showToast('Скопируйте выделенный промпт вручную');
+      }
+    };
+    response.oninput = resetPreview;
+    submit.onclick = () => {
+      try {
+        if (modules) {
+          const added = store.importStudyPlan(subject.id, modules);
+          close();
+          showToast(added ? `Добавлено пунктов плана — ${added}` : 'Все пункты уже есть в плане');
+          return;
+        }
+        modules = parseStudyPlan(response.value, subject.id, toggle.checked);
+        preview.innerHTML = modules.map(m => `<details style="margin-bottom:8px">
+          <summary><b>${escapeHtml(m.title)}</b> · тем — ${m.topics.length}</summary>
+          <ol>${m.topics.map(t => `<li>${escapeHtml(t.title)}
+            ${t.subtopics.length ? `<ul>${t.subtopics.map(s => `<li>${escapeHtml(s)}</li>`).join('')}</ul>` : ''}
+          </li>`).join('')}</ol></details>`).join('');
+        submit.textContent = 'Добавить в план';
+      } catch (error) {
+        resetPreview();
+        preview.textContent = error.message;
+      }
+    };
   });
 }
 
@@ -8974,19 +9212,7 @@ function renderMocksView(container) {
         </button>
       </div>
 
-      ${
-        subjectMistakes.length > 0
-          ? `
-        <div class="card" style="margin-bottom:16px; padding:13px 16px; display:flex; align-items:center; justify-content:space-between; gap:12px; border-color:rgba(255,59,48,0.22); background:#FFF9F9;">
-          <div>
-            <div style="font-weight:650; font-size:14.5px; color:var(--ios-red);">Банк ошибок (${escapeHtml(activeSubject.shortName || activeSubject.name)}): ${subjectMistakes.length} вопр.</div>
-            <div style="font-size:12.5px; color:var(--text-secondary);">Ошибки из пробников и тестов закрываются после 2 верных ответов подряд</div>
-          </div>
-          <button class="btn btn-sm" style="background:var(--ios-red); color:#fff; flex-shrink:0;" id="btn-mocks-drill-mistakes">Отработать</button>
-        </div>
-      `
-          : ''
-      }
+      ${mistakeBankCard(activeSubject, subjectMistakes.length)}
 
       <div id="mocks-body-mount"></div>
     </div>
@@ -9037,6 +9263,7 @@ function renderMocksView(container) {
       description: 'Вопросы удаляются из банка ошибок после 2 верных ответов подряд.',
       questions: freshMistakes.map((m) => ({ ...m.question, _mistakeKey: m.key }))
     };
+    container.querySelector('[data-mistake-bank]')?.remove();
     renderActiveTestRunner(bodyMount, activeSubject, null, mistakeTest, 'practice', {
       exitLabel: 'К пробникам',
       backResultsLabel: 'К пробникам',
@@ -9045,7 +9272,8 @@ function renderMocksView(container) {
     });
   };
 
-  container.querySelector('#btn-mocks-drill-mistakes')?.addEventListener('click', launchMistakesInMocks);
+  bindClearMistakes(container, activeSubject);
+  container.querySelector('[data-drill-mistakes]')?.addEventListener('click', launchMistakesInMocks);
 
   if (activeMocksSubTab === 'variants') {
     renderFipiVariantsSection(bodyMount, container, activeSubject, blueprint, bState, variantTests, launchMistakesInMocks);
@@ -9378,15 +9606,18 @@ function renderFipiSingleNumberSection(
     )
   ].sort((a, b) => Number(a) - Number(b));
 
+  if (!distinctDrillNums.includes(String(bState.drillListFilterNum))) {
+    bState.drillListFilterNum = 'all';
+  }
   const visibleDrills =
-    bState.drillListFilterNum === 'all' ||
-    !distinctDrillNums.includes(String(bState.drillListFilterNum))
+    bState.drillListFilterNum === 'all'
       ? drillTests
       : drillTests.filter(
           (t) =>
             String(t.targetEgeNumber || t.questions?.[0]?.egeNumber || '') ===
             String(bState.drillListFilterNum)
         );
+  const removable = visibleDrills.filter(t => t.source === 'custom');
 
   mount.innerHTML = `
     <div class="card fipi-builder-card" style="margin-bottom:18px; padding:18px 20px;">
@@ -9557,6 +9788,7 @@ function renderFipiSingleNumberSection(
     <!-- Saved Number Drills -->
     <div class="section-header" style="margin-top:8px;">
       <h2 class="section-title">Пачки нарешки по номерам (${drillTests.length})</h2>
+      ${removable.length ? `<button class="btn btn-soft btn-sm" id="clear-number-drills">Очистить пачки (${removable.length})</button>` : ''}
     </div>
 
     ${
@@ -9649,6 +9881,13 @@ function renderFipiSingleNumberSection(
 
   mount.querySelector('#inp-drill-wishes')?.addEventListener('input', (e) => {
     bState.drillWishes = e.target.value;
+  });
+
+  mount.querySelector('#clear-number-drills')?.addEventListener('click', () => {
+    const scope = visibleDrills === drillTests ? 'по всем номерам' : `по № ${bState.drillListFilterNum}`;
+    if (!confirm(`Удалить сохранённые пачки ${scope} по предмету «${subject.name}» (${removable.length})? Банк ошибок и результаты сохранятся.`)) return;
+    store.clearNumberDrills(subject.id, new Set(removable.map(t => t.id)));
+    showToast('Пачки удалены');
   });
 
   mount.querySelectorAll('[data-filter-drill-num]').forEach((btn) => {
@@ -9813,6 +10052,7 @@ function bindFipiTestCardEvents(
       const mode = btn.getAttribute('data-mode') || 'practice';
       const testObj = testsList.find((x) => x.id === tid);
       if (!testObj) return;
+      rootContainer.querySelector('[data-mistake-bank]')?.remove();
       renderActiveTestRunner(mount, subject, null, testObj, mode, {
         exitLabel: 'К списку ФИПИ',
         backResultsLabel: 'К списку ФИПИ',

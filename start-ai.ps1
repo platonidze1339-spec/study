@@ -6,4 +6,5 @@ if (-not $env:FOCUS_AI_KEY) {
   $env:FOCUS_AI_KEY=[System.Net.NetworkCredential]::new('', $key).Password.Trim()
 }
 if (-not $env:FOCUS_AI_KEY) { throw 'Missing API key' }
-try { node .\server.mjs --open } finally { Remove-Item Env:FOCUS_AI_KEY -ErrorAction SilentlyContinue }
+try { node .\launch.mjs --open } finally { Remove-Item Env:FOCUS_AI_KEY -ErrorAction SilentlyContinue }
+

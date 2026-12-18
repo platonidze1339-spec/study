@@ -1152,6 +1152,17 @@ math {
 .study-muted { font-size: 13px; color: var(--text-secondary); line-height: 1.45; }
 #mistakes-count[hidden] { display: none; }
 .module-title-row { gap: 10px; }
+.test-topic-heading {
+  margin: 4px 0 0;
+  font-size: 15px;
+  font-weight: 650;
+  overflow-wrap: anywhere;
+}
+.test-topic-heading:not(:first-child) {
+  border-top: 1px solid var(--border-strong);
+  padding-top: 18px;
+  margin-top: 8px;
+}
 .module-title-row .study-actions { flex: none; }
 .module-title, .plan-topic-title, .study-list, .question-card, .resume-topic-title { overflow-wrap: anywhere; }
 .plan-item.plan-child {

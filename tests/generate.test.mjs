@@ -22,3 +22,17 @@ assert.throws(()=>checkStudyResult('[{}]',1,true));
 globalThis.fetch=async()=>new Response(null,{status:429});
 assert.match((await generate('a','fake',null,signal)).error,/Лимит/);
 console.log('PASS AI');
+
+const {listModels,matchModel}=await import('../supabase/functions/generate/provider.mjs');
+assert.equal(matchModel(['deepseek/deepseek-v4-pro']),'deepseek/deepseek-v4-pro');
+assert.equal(matchModel(['deepseek-v4-flash']),null);
+assert.equal(matchModel(['one/deepseek-v4-pro','two/deepseek-v4-pro']),null);
+globalThis.fetch=async url=>url.endsWith('/models') ?
+  Response.json({data:[{id:'deepseek/deepseek-v4-pro'}]}) :
+  Response.json({error:{message:'model not found fake'}},{status:404});
+assert.deepEqual((await listModels('fake')).ids,['deepseek/deepseek-v4-pro']);
+const issue=(await generate('a','fake',null,signal)).error;
+assert.match(issue,/404.*deepseek\/deepseek-v4-pro/);
+assert.ok(!issue.includes('fake'));
+globalThis.fetch=async()=>new Response(null,{status:404});
+assert.match((await generate('a','fake',null,signal)).error,/models — HTTP 404/);

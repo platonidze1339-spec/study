@@ -508,6 +508,12 @@ class StudyStore {
   addTopic(subjectId, { title, module, parentId, makeActive = false }) {
     const subj = this.getSubject(subjectId);
     if (!subj || !title.trim()) return null;
+    const topic = this.insertTopic(subj, { title, module, parentId, makeActive });
+    if (topic) this.save(false, true);
+    return topic;
+  }
+
+  insertTopic(subj, { title, module, parentId, makeActive }) {
     const parent = parentId && subj.topics.find(t => t.id === parentId && !t.parentId);
     if (parentId && !parent) return null;
     const newTopic = {
@@ -523,8 +529,33 @@ class StudyStore {
       : t.module === newTopic.module);
     subj.topics.splice(last < 0 ? subj.topics.length : last + 1, 0, newTopic);
     if (makeActive || !subj.activeTopicId) subj.activeTopicId = newTopic.id;
-    this.save(false, true);
     return newTopic;
+  }
+
+  importStudyPlan(subjectId, modules) {
+    const subject = this.getSubject(subjectId);
+    if (!subject) throw new Error('Предмет не найден.');
+    const draft = { ...subject, topics: [...subject.topics] };
+    const key = name => name.trim().replace(/\s+/g, ' ').toLowerCase();
+    const moduleNames = new Map(draft.topics.map(t => [key(t.module), t.module]));
+    for (const group of modules) {
+      const module = moduleNames.get(key(group.title)) ?? group.title;
+      moduleNames.set(key(module), module);
+      const ensureTopic = (title, parentId = null) =>
+        draft.topics.find(t => t.module === module && (t.parentId || null) === parentId &&
+          key(t.title) === key(title)) || this.insertTopic(draft, { title, module, parentId });
+      for (const topic of group.topics) {
+        const parent = ensureTopic(topic.title);
+        for (const child of topic.subtopics) ensureTopic(child, parent.id);
+      }
+    }
+    const added = draft.topics.length - subject.topics.length;
+    if (added) {
+      subject.topics = draft.topics;
+      subject.activeTopicId = draft.activeTopicId;
+      this.save(false, true);
+    }
+    return added;
   }
 
   deleteTopic(subjectId, topicId) {
@@ -687,12 +718,28 @@ class StudyStore {
   }
 
   getTestsForTopic(subjectId, topicId) {
-    const fromCode = CODE_TESTS.filter(
-      (t) => t.subjectId === subjectId && t.topicId === topicId && !this.isFipiTest(t)
-    ).map((t) => ({ ...t, source: 'code' }));
+    return this.getTestsForTopics(subjectId, new Set([topicId]));
+  }
+
+  getTestsForModule(subjectId, topicId) {
+    const topics = this.getSubject(subjectId)?.topics || [];
+    const current = topics.find(t => t.id === topicId);
+    if (!current) return [];
+    const ids = new Set([current.id]);
+    if (current.module) {
+      for (const t of topics) if (t.module === current.module) ids.add(t.id);
+    }
+    const order = new Map([...ids].map((id, i) => [id, i]));
+    return this.getTestsForTopics(subjectId, ids)
+      .sort((a, b) => order.get(a.topicId) - order.get(b.topicId));
+  }
+
+  getTestsForTopics(subjectId, topicIds) {
+    const matches = t => t.subjectId === subjectId && topicIds.has(t.topicId) && !this.isFipiTest(t);
+    const fromCode = CODE_TESTS.filter(matches).map((t) => ({ ...t, source: 'code' }));
 
     const fromCustom = (this.state.customTests || [])
-      .filter((t) => t.subjectId === subjectId && t.topicId === topicId && !this.isFipiTest(t))
+      .filter(matches)
       .map((t) => ({ ...t, source: 'custom' }));
 
     // Исключаем дубли по id, если один и тот же тест вставлен и файлом, и кодом
@@ -762,6 +809,20 @@ class StudyStore {
   deleteCustomTest(testId) {
     this.state.customTests = (this.state.customTests || []).filter((t) => t.id !== testId);
     this.save(false, true);
+  }
+
+  clearNumberDrills(subjectId, ids) {
+    this.state.customTests = (this.state.customTests || []).filter(t =>
+      t.subjectId !== subjectId || t.fipiKind !== 'number_drill' || !ids.has(t.id));
+    this.save(false, true);
+  }
+
+  clearMistakes(subjectId, silent = false) {
+    const mistakes = this.state.mistakes || [];
+    const remaining = subjectId === null ? [] : mistakes.filter(m => m.subjectId !== subjectId);
+    if (remaining.length === mistakes.length) return;
+    this.state.mistakes = remaining;
+    this.save(silent, true);
   }
 
   recordTestAttempt({ testId, subjectId, topicId, earned, maxPoints, wrongQuestions = [] }) {

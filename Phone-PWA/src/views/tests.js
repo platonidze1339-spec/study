@@ -147,6 +147,33 @@ function stripLeadingLetter(text = '') {
   return String(text ?? '').replace(/^\s*[А-ЯЁA-Z]\s*[.)]\s*/i, '');
 }
 
+export function mistakeBankCard(subject, count) {
+  if (!count) return '';
+  return `
+    <div class="card study-actions" data-mistake-bank style="margin-bottom:16px;justify-content:space-between;border-color:rgba(255,59,48,.22)">
+      <div>
+        <div style="font-weight:650;color:var(--ios-red)">Банк ошибок · ${escapeHtml(subject.shortName || subject.name)} · ${count} вопр.</div>
+        <div class="study-muted">Для закрытия ошибки ответьте верно два раза подряд.</div>
+      </div>
+      <div class="study-actions">
+        <button class="btn btn-sm" style="background:var(--ios-red);color:white" data-drill-mistakes>Отработать</button>
+        <button class="btn btn-soft btn-sm" data-clear-mistakes>Очистить отработки</button>
+      </div>
+    </div>`;
+}
+
+export function bindClearMistakes(container, subject, onCleared) {
+  container.querySelector('[data-clear-mistakes]')?.addEventListener('click', event => {
+    event.stopPropagation();
+    const scope = subject ? `по предмету «${subject.name}»` : 'по всем предметам';
+    const count = store.state.mistakes.filter(m => !subject || m.subjectId === subject.id).length;
+    if (!count || !confirm(`Очистить отработки ${scope}? Из банка ошибок исчезнут все вопросы в этом списке (${count}). Тесты и результаты сохранятся.`)) return;
+    store.clearMistakes(subject ? subject.id : null, Boolean(onCleared));
+    onCleared?.();
+    showToast('Отработки очищены');
+  });
+}
+
 export function renderTopicTestsView(mount, subject, topic, options = {}) {
   // 1. Запуск «Сборного блица по закрытым темам»
   if (options.runBlitz) {
@@ -167,7 +194,7 @@ export function renderTopicTestsView(mount, subject, topic, options = {}) {
       const mistakeTest = {
         id: `mistakes_${subject.id}`,
         subjectId: subject.id,
-        topicId: topic?.id,
+        topicId: null,
         isMistakeDrill: true,
         title: `Работа над ошибками · ${subject.shortName || subject.name}`,
         description: 'Вопросы удаляются из банка ошибок после 2 верных ответов подряд.',
@@ -178,16 +205,21 @@ export function renderTopicTestsView(mount, subject, topic, options = {}) {
     }
   }
 
-  const tests = topic ? store.getTestsForTopic(subject.id, topic.id) : [];
+  if (!topic) {
+    mount.innerHTML = '<div class="empty-state">Добавьте тему в план, чтобы создавать тесты.</div>';
+    return;
+  }
+  const tests = store.getTestsForModule(subject.id, topic.id);
+  const topicsById = new Map(subject.topics.map(t => [t.id, t]));
   const subjectMistakes = (store.state.mistakes || []).filter((m) => m.subjectId === subject.id);
   const canRunSubjectBlitz = Boolean(store.buildClosedTopicsBlitzTest(subject.id, 1));
 
   mount.innerHTML = `
     <div style="display:flex; align-items:center; justify-content:space-between; gap:10px; margin-bottom:14px; flex-wrap:wrap;">
       <div>
-        <div style="font-size:16px; font-weight:650;">Тесты по текущей теме</div>
+        <div style="font-size:16px; font-weight:650;">Тесты модуля · ${escapeHtml(topic?.module || 'Основной план')}</div>
         <div style="font-size:13px; color:var(--text-secondary);">
-          Поддержка формул <code>$...$</code>, кодовых файлов и вставки JSON от ИИ
+          ${tests.length && tests[0].topicId !== topic.id ? 'В выбранной теме пока нет тестов. Ниже — тесты других тем модуля.' : 'Новые тесты добавляются в выбранную тему.'}
         </div>
       </div>
 
@@ -211,19 +243,7 @@ export function renderTopicTestsView(mount, subject, topic, options = {}) {
       </div>
     </div>
 
-    ${
-      subjectMistakes.length > 0
-        ? `
-      <div class="card" style="margin-bottom:14px; padding:14px 16px; display:flex; align-items:center; justify-content:space-between; gap:12px; border-color:rgba(255,59,48,0.22); background:#FFF9F9;">
-        <div>
-          <div style="font-weight:650; font-size:15px; color:var(--ios-red);">Банк ошибок предмета: ${subjectMistakes.length} вопр.</div>
-          <div style="font-size:12.5px; color:var(--text-secondary);">Закрой ошибки в режиме тренировки с разбором</div>
-        </div>
-        <button class="btn btn-sm" style="background:var(--ios-red); color:#fff;" id="btn-drill-mistakes">Отработать</button>
-      </div>
-    `
-        : ''
-    }
+    ${mistakeBankCard(subject, subjectMistakes.length)}
 
     ${
       tests.length === 0
@@ -232,9 +252,9 @@ export function renderTopicTestsView(mount, subject, topic, options = {}) {
         <div class="empty-icon" style="background:${subject.softBg}; color:${subject.color};">
           ${ICONS.code}
         </div>
-        <div style="font-size:17px; font-weight:650;">Для этой темы пока нет тестов</div>
+        <div style="font-size:17px; font-weight:650;">В этом модуле пока нет тестов</div>
         <p style="margin:0; font-size:14px; color:var(--text-secondary); max-width:450px;">
-          Тема «${escapeHtml(topic?.title || '')}» пока пуста. Нажмите «Создать тест» или импортируйте готовый JSON.
+          Создайте тест для темы «${escapeHtml(topic?.title || '')}» или импортируйте готовый JSON.
         </p>
         <div style="display:flex; gap:8px; margin-top:8px; flex-wrap:wrap; justify-content:center;">
           <button class="btn btn-soft-blue btn-sm" id="btn-empty-copy-ai">Скопировать промпт темы</button>
@@ -245,10 +265,17 @@ export function renderTopicTestsView(mount, subject, topic, options = {}) {
         : `
       <div style="display:flex; flex-direction:column; gap:12px;">
         ${tests
-          .map((t) => {
+          .map((t, i) => {
+            const origin = topicsById.get(t.topicId);
+            const heading = i && tests[i - 1].topicId === t.topicId ? '' : `
+              <h2 class="test-topic-heading">
+                ${origin.id === topic.id ? '<span class="micro-tag current-tag">Текущая тема</span>' : ''}
+                ${escapeHtml(origin.title)}
+              </h2>`;
             const best = store.getBestAttempt(t.id);
             const maxPts = (t.questions || []).reduce((s, q) => s + (Number(q.points) || 1), 0);
             return `
+              ${heading}
               <div class="card">
                 <div style="display:flex; align-items:flex-start; justify-content:space-between; gap:12px;">
                   <div>
@@ -286,11 +313,11 @@ export function renderTopicTestsView(mount, subject, topic, options = {}) {
                   <div style="display:flex; align-items:center; gap:8px;">
                     ${
                       t.source === 'custom'
-                        ? `<button class="icon-btn" style="width:32px;height:32px;color:var(--ios-red);" data-del-test="${t.id}" title="Удалить тест">${ICONS.trash}</button>`
+                        ? `<button class="icon-btn" style="width:32px;height:32px;color:var(--ios-red);" data-del-test="${escapeHtml(t.id)}" title="Удалить тест">${ICONS.trash}</button>`
                         : ''
                     }
-                    <button class="btn btn-soft btn-sm" data-run-test="${t.id}" data-mode="exam">Экзамен</button>
-                    <button class="btn btn-primary btn-sm" data-run-test="${t.id}" data-mode="practice">Тренировка →</button>
+                    <button class="btn btn-soft btn-sm" data-run-test="${escapeHtml(t.id)}" data-mode="exam">Экзамен</button>
+                    <button class="btn btn-primary btn-sm" data-run-test="${escapeHtml(t.id)}" data-mode="practice">Тренировка →</button>
                   </div>
                 </div>
               </div>
@@ -333,7 +360,8 @@ export function renderTopicTestsView(mount, subject, topic, options = {}) {
   mount.querySelector('#btn-paste-test-code')?.addEventListener('click', openPasteHandler);
   mount.querySelector('#btn-empty-paste')?.addEventListener('click', openPasteHandler);
 
-  mount.querySelector('#btn-drill-mistakes')?.addEventListener('click', () => {
+  bindClearMistakes(mount, subject);
+  mount.querySelector('[data-drill-mistakes]')?.addEventListener('click', () => {
     renderTopicTestsView(mount, subject, topic, { runMistakes: true });
   });
 
@@ -355,7 +383,10 @@ export function renderTopicTestsView(mount, subject, topic, options = {}) {
       const mode = btn.getAttribute('data-mode');
       const testObj = tests.find((x) => x.id === tid);
       if (testObj) {
-        renderActiveTestRunner(mount, subject, topic, testObj, mode);
+        renderActiveTestRunner(mount, subject, topicsById.get(testObj.topicId), testObj, mode, {
+          onExit: () => renderTopicTestsView(mount, subject, topic),
+          onDrillMistakes: () => renderTopicTestsView(mount, subject, topic, { runMistakes: true })
+        });
       }
     });
   });
@@ -568,10 +599,12 @@ export function renderActiveTestRunner(mount, subject, topic, testObj, mode = 'p
             </span>
             <h3 style="margin:6px 0 0; font-size:18px;">${escapeHtml(testObj.title)}</h3>
           </div>
-          ${testObj.isMistakeDrill
-            ? '<p class="study-muted">Ответьте на все вопросы. Два верных ответа подряд в разных попытках уберут вопрос из банка ошибок.</p>'
-            : `<button class="btn btn-soft btn-sm" id="btn-exit-test">${escapeHtml(exitLabel)}</button>`}
+          <div class="study-actions">
+            <button class="btn btn-soft btn-sm" id="btn-exit-test">${escapeHtml(exitLabel)}</button>
+            ${testObj.isMistakeDrill ? '<button class="btn btn-soft btn-sm" data-clear-mistakes>Очистить отработки</button>' : ''}
+          </div>
         </div>
+        ${testObj.isMistakeDrill ? '<p class="study-muted">Два верных ответа подряд в разных попытках уберут вопрос из банка ошибок. При выходе незавершённая попытка не учитывается.</p>' : ''}
 
         ${
           questions.length > 1
@@ -595,6 +628,7 @@ export function renderActiveTestRunner(mount, subject, topic, testObj, mode = 'p
     `;
 
     mount.querySelector('#btn-exit-test')?.addEventListener('click', exitCallback);
+    if (testObj.isMistakeDrill) bindClearMistakes(mount, subject, exitCallback);
 
     bindNavJumps(mount);
     bindEventsWithin(mount);
@@ -1003,9 +1037,9 @@ export function renderActiveTestRunner(mount, subject, topic, testObj, mode = 'p
         }
         ${
           testObj.isMistakeDrill
-            ? `<p class="study-muted">Ошибок в попытке · ${summary.wrongCount}<br>Осталось на отработке · ${left}</p>`
+            ? `<p class="study-muted">Ошибок в попытке · ${summary.wrongCount}<br><span data-drill-status>Осталось на отработке · ${left}</span></p>`
             : summary.wrongCount > 0
-            ? `<div style="font-size:13px; color:var(--ios-red); margin-top:6px;">
+            ? `<div data-drill-status style="font-size:13px; color:var(--ios-red); margin-top:6px;">
                 На повторение в банк ошибок · ${summary.wrongCount}
               </div>`
             : `<div style="font-size:13px; color:var(--ios-green); margin-top:6px;">Идеально! Ошибок нет.</div>`
@@ -1013,7 +1047,8 @@ export function renderActiveTestRunner(mount, subject, topic, testObj, mode = 'p
 
         <div style="display:flex; gap:10px; justify-content:center; margin-top:18px; flex-wrap:wrap;">
           <button class="btn btn-soft" id="btn-back-tests">${escapeHtml(runnerOpts.backResultsLabel || 'К тестам')}</button>
-          ${left ? '<button class="btn btn-soft-blue" id="repeat-drill">Отработать ошибки</button>' : ''}
+          ${left ? `<button class="btn btn-soft-blue" id="repeat-drill">Отработать ошибки</button>
+            <button class="btn btn-soft btn-sm" data-clear-mistakes>Очистить отработки</button>` : ''}
           ${
             isFipiVariant
               ? `<button class="btn btn-primary" id="btn-log-mock-score">
@@ -1023,7 +1058,7 @@ export function renderActiveTestRunner(mount, subject, topic, testObj, mode = 'p
           }
           ${
             topic && topic.id === testObj.topicId && !topic.completed && !testObj.isReviewBlitz && !testObj.isMistakeDrill && summary.pct >= 80
-              ? `<button class="btn btn-primary" id="btn-mark-topic-done">Закрыть тему в плане ✓</button>`
+              ? `<button class="btn btn-primary" id="btn-mark-topic-done" style="white-space:normal">Закрыть тему «${escapeHtml(topic.title)}» ✓</button>`
               : ''
           }
         </div>
@@ -1060,6 +1095,12 @@ export function renderActiveTestRunner(mount, subject, topic, testObj, mode = 'p
 
     mount.querySelector('#btn-back-tests').onclick = exitCallback;
     mount.querySelector('#repeat-drill')?.addEventListener('click', drillCallback);
+    bindClearMistakes(mount, subject, () => {
+      mount.querySelector('#repeat-drill')?.remove();
+      mount.querySelector('[data-clear-mistakes]')?.remove();
+      const status = mount.querySelector('[data-drill-status]');
+      if (status) status.textContent = 'Отработки очищены';
+    });
 
     mount.querySelector('#btn-log-mock-score')?.addEventListener('click', (e) => {
       const btn = e.currentTarget;

@@ -1,4 +1,5 @@
 import { addStudyButton } from '../utils/generate.js';
+import { buildPlanPrompt, parseStudyPlan } from '../utils/studyPlan.js';
 import { store } from '../store/db.js';
 import { ICONS, escapeHtml, openModal, showToast } from '../utils/helpers.js';
 import { isTopicDueForReview } from '../utils/egeScale.js';
@@ -26,7 +27,7 @@ export function renderSubjectView(container, nav, viewState) {
   const activeIdx = activeTopic ? subject.topics.findIndex((t) => t.id === activeTopic.id) : -1;
 
   const noteExists = activeTopic ? Boolean(store.getTopicNote(activeTopic.id)) : false;
-  const topicTests = activeTopic ? store.getTestsForTopic(subject.id, activeTopic.id) : [];
+  const moduleTests = activeTopic ? store.getTestsForModule(subject.id, activeTopic.id) : [];
   const topicCards = activeTopic ? store.getFlashcards(activeTopic.id) : [];
 
   container.innerHTML = `
@@ -64,7 +65,7 @@ export function renderSubjectView(container, nav, viewState) {
           Конспект ${noteExists ? '•' : ''}
         </button>
         <button class="segment-btn ${subTab === 'tests' ? 'active' : ''}" data-subtab="tests">
-          Тесты <span class="tabular" style="opacity:0.65;">${topicTests.length}</span>
+          Тесты <span class="tabular" style="opacity:0.65;">${moduleTests.length}</span>
         </button>
         <button class="segment-btn ${subTab === 'cards' ? 'active' : ''}" data-subtab="cards">
           Карточки <span class="tabular" style="opacity:0.65;">${topicCards.length}</span>
@@ -185,10 +186,11 @@ function renderPlanSubTab(mount, subject, activeTopic, nav) {
         <div>
           <div style="font-size:15px; font-weight:650;">Маршрут изучения</div>
           <div style="font-size:13px; color:var(--text-secondary);">
-            В каждой теме и подтеме свои конспект, тесты и карточки.
+            Тесты доступны из любой темы модуля. Конспекты и карточки у каждой темы свои.
           </div>
         </div>
         <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
+          <button class="btn btn-soft-blue btn-sm" id="plan-ai">План ЕГЭ с ИИ</button>
           <button class="btn btn-soft btn-sm" id="plan-search">Поиск в конспектах</button>
           ${
             canBlitz
@@ -316,6 +318,7 @@ function renderPlanSubTab(mount, subject, activeTopic, nav) {
   `;
 
   mount.querySelector('#plan-search').onclick = () => openNoteSearch(nav, subject);
+  mount.querySelector('#plan-ai').onclick = () => openStudyPlanModal(subject);
   mount.querySelectorAll('[data-module-add]').forEach(btn => {
     btn.onclick = () => openAddTopicModal(subject, groups[btn.dataset.moduleAdd].module);
   });
@@ -376,6 +379,90 @@ function renderPlanSubTab(mount, subject, activeTopic, nav) {
       store.deleteTopic(subject.id, id);
       showToast('Тема удалена из плана');
     });
+  });
+}
+
+function openStudyPlanModal(subject) {
+  openModal((sheet, close) => {
+    sheet.innerHTML = `
+      <div style="display:flex;align-items:center;justify-content:space-between;gap:10px">
+        <h3 style="margin:0;font-size:18px">План ЕГЭ · ${escapeHtml(subject.name)}</h3>
+        <button class="btn btn-soft btn-sm" id="plan-close">Закрыть</button>
+      </div>
+      <div style="display:grid;grid-template-columns:minmax(0,1fr);gap:12px;margin-top:16px;font-size:14px">
+        <label style="display:flex;align-items:center;gap:8px">
+          <input type="checkbox" id="plan-children" style="width:20px;height:20px">
+          Добавить по 2–3 подтемы к каждой теме
+        </label>
+        <details><summary>Посмотреть промпт</summary>
+          <textarea class="ege-input" aria-label="Промпт ИИ" readonly rows="6" id="plan-text"></textarea>
+        </details>
+        <button class="btn btn-soft-blue" id="plan-copy">Скопировать промпт</button>
+        <label for="plan-response">Отправьте промпт в чат с ИИ и вставьте сюда ответ в формате JSON.</label>
+        <textarea class="ege-input" id="plan-response" rows="5" placeholder="Ответ ИИ"></textarea>
+        <div style="color:var(--text-secondary)" id="plan-info"></div>
+        <div aria-live="polite" id="plan-preview" style="overflow-wrap:anywhere"></div>
+        <button class="btn btn-primary" id="plan-submit">Проверить план</button>
+      </div>`;
+    const find = selector => sheet.querySelector(selector);
+    const toggle = find('#plan-children');
+    const prompt = find('#plan-text');
+    const response = find('#plan-response');
+    const preview = find('#plan-preview');
+    const submit = find('#plan-submit');
+    const preference = 'focus.planSubtopics';
+    try { toggle.checked = localStorage.getItem(preference) === 'true'; } catch {}
+    let modules;
+    function resetPreview() {
+      modules = null;
+      preview.textContent = '';
+      submit.textContent = 'Проверить план';
+      submit.disabled = !response.value.trim();
+    }
+    function updatePrompt() {
+      prompt.value = buildPlanPrompt(subject, toggle.checked);
+      find('#plan-info').textContent = 'Существующие темы и прогресс сохранятся. Совпадения внутри модуля пропускаются.' +
+        (toggle.checked ? '' : ' Подтемы из ответа не добавятся.');
+      resetPreview();
+    }
+    updatePrompt();
+    toggle.onchange = () => {
+      try { localStorage.setItem(preference, String(toggle.checked)); } catch {}
+      updatePrompt();
+    };
+    find('#plan-close').onclick = close;
+    find('#plan-copy').onclick = async () => {
+      try {
+        await navigator.clipboard.writeText(prompt.value);
+        showToast('Промпт плана скопирован');
+      } catch {
+        find('details').open = true;
+        prompt.focus();
+        prompt.select();
+        showToast('Скопируйте выделенный промпт вручную');
+      }
+    };
+    response.oninput = resetPreview;
+    submit.onclick = () => {
+      try {
+        if (modules) {
+          const added = store.importStudyPlan(subject.id, modules);
+          close();
+          showToast(added ? `Добавлено пунктов плана — ${added}` : 'Все пункты уже есть в плане');
+          return;
+        }
+        modules = parseStudyPlan(response.value, subject.id, toggle.checked);
+        preview.innerHTML = modules.map(m => `<details style="margin-bottom:8px">
+          <summary><b>${escapeHtml(m.title)}</b> · тем — ${m.topics.length}</summary>
+          <ol>${m.topics.map(t => `<li>${escapeHtml(t.title)}
+            ${t.subtopics.length ? `<ul>${t.subtopics.map(s => `<li>${escapeHtml(s)}</li>`).join('')}</ul>` : ''}
+          </li>`).join('')}</ol></details>`).join('');
+        submit.textContent = 'Добавить в план';
+      } catch (error) {
+        resetPreview();
+        preview.textContent = error.message;
+      }
+    };
   });
 }
 

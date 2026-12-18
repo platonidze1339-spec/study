@@ -1,4 +1,5 @@
 import { openNoteSearch } from './noteSearch.js';
+import { bindClearMistakes } from './tests.js';
 import { store } from '../store/db.js';
 import {
   ICONS,
@@ -202,7 +203,7 @@ export function renderHomeView(container, nav) {
             </span>
           </div>
 
-          <div class="card card-interactive" id="card-mistakes-vault" style="padding: 14px 18px; display:flex; align-items:center; justify-content:space-between; gap:12px;">
+          <div class="card card-interactive study-actions" id="card-mistakes-vault" style="padding: 14px 18px; justify-content:space-between;">
             <div>
               <div style="font-size:15px; font-weight:650; margin-bottom:2px;">Банк ошибок</div>
               <div style="font-size:13px; color:var(--text-secondary);">
@@ -216,6 +217,7 @@ export function renderHomeView(container, nav) {
             <span class="pill-badge tabular" style="background:${mistakesCount > 0 ? 'var(--ios-red-soft)' : 'var(--ios-green-soft)'}; color:${mistakesCount > 0 ? 'var(--ios-red)' : 'var(--ios-green)'};">
               ${mistakesCount}
             </span>
+            ${mistakesCount ? '<button class="btn btn-soft btn-sm" data-clear-mistakes>Очистить отработки</button>' : ''}
           </div>
         </div>
       </div>
@@ -291,6 +293,7 @@ export function renderHomeView(container, nav) {
     });
   });
 
+  bindClearMistakes(container, null);
   container.querySelector('#card-mistakes-vault')?.addEventListener('click', () => {
     if (mistakesCount === 0) {
       showToast('Ошибок пока нет — реши любой тест во вкладке предмета');
@@ -377,7 +380,7 @@ function renderCleanPersonalWelcomeCard(subject) {
 
 function renderResumeCard(subject, topic) {
   const hasNote = Boolean(store.getTopicNote(topic.id));
-  const testsCount = store.getTestsForTopic(subject.id, topic.id).length;
+  const testsCount = store.getTestsForModule(subject.id, topic.id).length;
   const topicIndex = subject.topics.findIndex((t) => t.id === topic.id) + 1;
 
   return `
@@ -392,7 +395,7 @@ function renderResumeCard(subject, topic) {
 
       <div>
         <h2 class="resume-topic-title">${escapeHtml(topic.title)}</h2>
-        <p class="resume-meta">${escapeHtml(topic.module)} · ${hasNote ? 'Конспект начат' : 'Конспект чист'} · Тестов: ${testsCount}</p>
+        <p class="resume-meta">${escapeHtml(topic.module)} · ${hasNote ? 'Конспект начат' : 'Конспект чист'} · Тестов в модуле: ${testsCount}</p>
       </div>
 
       <div class="resume-actions">

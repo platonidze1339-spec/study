@@ -14,6 +14,8 @@ import {
 } from '../utils/fipiBlueprint.js';
 import { ICONS, escapeHtml, openModal, showToast, uid } from '../utils/helpers.js';
 import {
+  bindClearMistakes,
+  mistakeBankCard,
   normalizeQuestionList,
   openPromptPreviewModal,
   parseTestCodeInput,
@@ -144,19 +146,7 @@ export function renderMocksView(container) {
         </button>
       </div>
 
-      ${
-        subjectMistakes.length > 0
-          ? `
-        <div class="card" style="margin-bottom:16px; padding:13px 16px; display:flex; align-items:center; justify-content:space-between; gap:12px; border-color:rgba(255,59,48,0.22); background:#FFF9F9;">
-          <div>
-            <div style="font-weight:650; font-size:14.5px; color:var(--ios-red);">Банк ошибок (${escapeHtml(activeSubject.shortName || activeSubject.name)}): ${subjectMistakes.length} вопр.</div>
-            <div style="font-size:12.5px; color:var(--text-secondary);">Ошибки из пробников и тестов закрываются после 2 верных ответов подряд</div>
-          </div>
-          <button class="btn btn-sm" style="background:var(--ios-red); color:#fff; flex-shrink:0;" id="btn-mocks-drill-mistakes">Отработать</button>
-        </div>
-      `
-          : ''
-      }
+      ${mistakeBankCard(activeSubject, subjectMistakes.length)}
 
       <div id="mocks-body-mount"></div>
     </div>
@@ -207,6 +197,7 @@ export function renderMocksView(container) {
       description: 'Вопросы удаляются из банка ошибок после 2 верных ответов подряд.',
       questions: freshMistakes.map((m) => ({ ...m.question, _mistakeKey: m.key }))
     };
+    container.querySelector('[data-mistake-bank]')?.remove();
     renderActiveTestRunner(bodyMount, activeSubject, null, mistakeTest, 'practice', {
       exitLabel: 'К пробникам',
       backResultsLabel: 'К пробникам',
@@ -215,7 +206,8 @@ export function renderMocksView(container) {
     });
   };
 
-  container.querySelector('#btn-mocks-drill-mistakes')?.addEventListener('click', launchMistakesInMocks);
+  bindClearMistakes(container, activeSubject);
+  container.querySelector('[data-drill-mistakes]')?.addEventListener('click', launchMistakesInMocks);
 
   if (activeMocksSubTab === 'variants') {
     renderFipiVariantsSection(bodyMount, container, activeSubject, blueprint, bState, variantTests, launchMistakesInMocks);
@@ -548,15 +540,18 @@ function renderFipiSingleNumberSection(
     )
   ].sort((a, b) => Number(a) - Number(b));
 
+  if (!distinctDrillNums.includes(String(bState.drillListFilterNum))) {
+    bState.drillListFilterNum = 'all';
+  }
   const visibleDrills =
-    bState.drillListFilterNum === 'all' ||
-    !distinctDrillNums.includes(String(bState.drillListFilterNum))
+    bState.drillListFilterNum === 'all'
       ? drillTests
       : drillTests.filter(
           (t) =>
             String(t.targetEgeNumber || t.questions?.[0]?.egeNumber || '') ===
             String(bState.drillListFilterNum)
         );
+  const removable = visibleDrills.filter(t => t.source === 'custom');
 
   mount.innerHTML = `
     <div class="card fipi-builder-card" style="margin-bottom:18px; padding:18px 20px;">
@@ -727,6 +722,7 @@ function renderFipiSingleNumberSection(
     <!-- Saved Number Drills -->
     <div class="section-header" style="margin-top:8px;">
       <h2 class="section-title">Пачки нарешки по номерам (${drillTests.length})</h2>
+      ${removable.length ? `<button class="btn btn-soft btn-sm" id="clear-number-drills">Очистить пачки (${removable.length})</button>` : ''}
     </div>
 
     ${
@@ -819,6 +815,13 @@ function renderFipiSingleNumberSection(
 
   mount.querySelector('#inp-drill-wishes')?.addEventListener('input', (e) => {
     bState.drillWishes = e.target.value;
+  });
+
+  mount.querySelector('#clear-number-drills')?.addEventListener('click', () => {
+    const scope = visibleDrills === drillTests ? 'по всем номерам' : `по № ${bState.drillListFilterNum}`;
+    if (!confirm(`Удалить сохранённые пачки ${scope} по предмету «${subject.name}» (${removable.length})? Банк ошибок и результаты сохранятся.`)) return;
+    store.clearNumberDrills(subject.id, new Set(removable.map(t => t.id)));
+    showToast('Пачки удалены');
   });
 
   mount.querySelectorAll('[data-filter-drill-num]').forEach((btn) => {
@@ -983,6 +986,7 @@ function bindFipiTestCardEvents(
       const mode = btn.getAttribute('data-mode') || 'practice';
       const testObj = testsList.find((x) => x.id === tid);
       if (!testObj) return;
+      rootContainer.querySelector('[data-mistake-bank]')?.remove();
       renderActiveTestRunner(mount, subject, null, testObj, mode, {
         exitLabel: 'К списку ФИПИ',
         backResultsLabel: 'К списку ФИПИ',
