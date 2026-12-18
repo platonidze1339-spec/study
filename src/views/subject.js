@@ -1,3 +1,4 @@
+import { addStudyButton } from '../utils/generate.js';
 import { store } from '../store/db.js';
 import { ICONS, escapeHtml, openModal, showToast } from '../utils/helpers.js';
 import { isTopicDueForReview } from '../utils/egeScale.js';
@@ -383,13 +384,14 @@ function renderFlashcardsSubTab(mount, subject, activeTopic) {
   let idx = 0;
   let flipped = false;
 
-  const copyCardsAiPrompt = () => {
-    const prompt = `Создай набор карточек активного припоминания (термины, даты, формулы, исключения) по предмету «${subject.name}» на тему «${activeTopic.title}».
+  const makeCardsPrompt = () => `Создай набор карточек активного припоминания (термины, даты, формулы, исключения) по предмету «${subject.name}» на тему «${activeTopic.title}».
 Верни ТОЛЬКО валидный JSON-массив строго такого формата (формулы можно писать в LaTeX внутри $...$):
 
 [
   { "front": "Термин / Дата / Формула", "back": "Точный краткий ответ" }
 ]`;
+  const copyCardsAiPrompt = () => {
+    const prompt = makeCardsPrompt();
     if (navigator.clipboard?.writeText) {
       navigator.clipboard.writeText(prompt).then(() => showToast('Промпт ИИ для карточек скопирован'));
     } else {
@@ -457,7 +459,7 @@ function renderFlashcardsSubTab(mount, subject, activeTopic) {
           <div class="empty-icon">${ICONS.layers}</div>
           <div style="font-weight:650;">По этой теме пока нет карточек</div>
           <p style="margin:0; font-size:14px; color:var(--text-secondary); max-width:410px;">
-            Тема «${escapeHtml(activeTopic.title)}» пуста. Сгенерируйте колоду карточек через ИИ за 10 секунд или добавьте вручную.
+            Тема «${escapeHtml(activeTopic.title)}» пуста. Сгенерируйте колоду карточек через ИИ или добавьте вручную.
           </p>
           <div style="display:flex; gap:8px; margin-top:6px;">
             <button class="btn btn-soft-blue btn-sm" id="btn-empty-fc-prompt">Промпт ИИ</button>
@@ -520,6 +522,14 @@ function renderFlashcardsSubTab(mount, subject, activeTopic) {
     };
 
     mount.querySelector('#btn-new-card')?.addEventListener('click', openCardModal);
+    addStudyButton(mount.querySelector('#btn-fc-ai-prompt'), 'Создать карточки', () => ({
+      cards: true, prompt: makeCardsPrompt(), context: activeTopic.title,
+      save(list) {
+        const added = store.importFlashcardsFromAi(activeTopic.id,list);
+        draw();
+        showToast('Добавлено карточек — ' + added);
+      }
+    }));
     mount.querySelector('#btn-fc-ai-prompt')?.addEventListener('click', copyCardsAiPrompt);
     mount.querySelector('#btn-empty-fc-prompt')?.addEventListener('click', copyCardsAiPrompt);
     mount.querySelector('#btn-fc-ai-paste')?.addEventListener('click', openPasteCardsModal);

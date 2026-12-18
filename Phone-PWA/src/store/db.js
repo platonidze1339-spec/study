@@ -1,6 +1,6 @@
 import { DEMO_DATA, PERSONAL_EMPTY_DATA } from './seed.js';
 import { idb, SNAPSHOT_INTERVAL, compressImageFileToDataUrl, referencedImages, imageBlob, imageDataUrl } from './idb.js';
-import { uid } from '../utils/helpers.js';
+import { escapeHtml, uid } from '../utils/helpers.js';
 import {
   computeNextReviewIso,
   convertPrimaryToSecondary,
@@ -205,7 +205,7 @@ class StudyStore {
   }
 
   editing() {
-    return Boolean(document.querySelector('#modal-root:not(:empty), input:focus, textarea:focus, select:focus, [contenteditable]:focus, #btn-finish-test'));
+    return Boolean(document.querySelector('#modal-root:not(:empty), input:focus, textarea:focus, select:focus, [contenteditable]:focus, #btn-finish-test, #test-result'));
   }
 
   loadFallbackLocalStorage(mode) {
@@ -341,6 +341,7 @@ class StudyStore {
 
   deleteSubject(subjectId) {
     this.state.subjects = this.state.subjects.filter((s) => s.id !== subjectId);
+    if (this.state.profile.studySubjectId === subjectId) this.state.profile.studySubjectId = null;
     if (this.state.profile.lastSubjectId === subjectId) {
       this.state.profile.lastSubjectId = this.state.subjects[0]?.id || null;
     }
@@ -348,18 +349,24 @@ class StudyStore {
   }
 
   // --- Study Plan & Spaced Repetition ---
+  selectStudySubject(subjectId) {
+    if (!this.getSubject(subjectId)) return;
+    this.state.profile.studySubjectId = subjectId;
+    this.save(false, true);
+  }
+
   getActiveTopic(subjectId) {
     const subj = this.getSubject(subjectId);
     if (!subj || !subj.topics.length) return null;
     return subj.topics.find((t) => t.id === subj.activeTopicId) || subj.topics[0];
   }
 
-  setActiveTopic(subjectId, topicId) {
+  setActiveTopic(subjectId, topicId, silent = false) {
     const subj = this.getSubject(subjectId);
-    if (!subj) return;
+    if (!subj?.topics.some(t => t.id === topicId)) return;
     subj.activeTopicId = topicId;
     this.state.profile.lastSubjectId = subjectId;
-    this.save();
+    this.save(silent);
   }
 
   toggleTopicCompleted(subjectId, topicId) {
@@ -462,6 +469,8 @@ class StudyStore {
             pool.push({
               ...structuredClone(q),
               id: `blitz_${tst.id}_${q.id}`,
+              _originTestId: tst.id,
+              _originQuestionId: q.id,
               _originSubjectId: subj.id,
               _originTopicId: top.id,
               _originTopicTitle: top.title,
@@ -496,17 +505,24 @@ class StudyStore {
     };
   }
 
-  addTopic(subjectId, { title, module }) {
+  addTopic(subjectId, { title, module, parentId, makeActive = false }) {
     const subj = this.getSubject(subjectId);
-    if (!subj) return null;
+    if (!subj || !title.trim()) return null;
+    const parent = parentId && subj.topics.find(t => t.id === parentId && !t.parentId);
+    if (parentId && !parent) return null;
     const newTopic = {
       id: uid('top'),
-      module: (module || 'Основной план').trim(),
+      module: parent?.module || module?.trim() || 'Основной план',
+      ...(parent ? {parentId} : {}),
       title: title.trim(),
       completed: false
     };
-    subj.topics.push(newTopic);
-    if (!subj.activeTopicId) subj.activeTopicId = newTopic.id;
+    // Keep the previous/next arrows in the same order as the plan.
+    const last = subj.topics.findLastIndex(t => parent
+      ? t.id === parentId || t.parentId === parentId
+      : t.module === newTopic.module);
+    subj.topics.splice(last < 0 ? subj.topics.length : last + 1, 0, newTopic);
+    if (makeActive || !subj.activeTopicId) subj.activeTopicId = newTopic.id;
     this.save(false, true);
     return newTopic;
   }
@@ -515,6 +531,8 @@ class StudyStore {
     const subj = this.getSubject(subjectId);
     if (!subj) return;
     subj.topics = subj.topics.filter((t) => t.id !== topicId);
+    // Keep any child material accessible as independent topics.
+    for (const t of subj.topics) if (t.parentId === topicId) delete t.parentId;
     if (subj.activeTopicId === topicId) {
       subj.activeTopicId = subj.topics.find((t) => !t.completed)?.id || subj.topics[0]?.id || null;
     }
@@ -531,7 +549,7 @@ class StudyStore {
       this.state.notesByTopic[topicId] = {
         updatedAt: new Date().toISOString(),
         blocks: [
-          { id: uid('blk'), type: 'h1', html: defaultTitle },
+          { id: uid('blk'), type: 'h1', html: escapeHtml(defaultTitle) },
           { id: uid('blk'), type: 'p', highlight: '', label: '', html: '' }
         ]
       };
@@ -663,14 +681,18 @@ class StudyStore {
     }).observe(document.body, {subtree:true, childList:true});
   }
 
-  // --- Topic-Scoped Tests ---
+  // --- Topic-Scoped Tests & FIPI Mock / Number Drill Tests ---
+  isFipiTest(t) {
+    return Boolean(t?.fipiKind) || t?.topicId === '__fipi__';
+  }
+
   getTestsForTopic(subjectId, topicId) {
     const fromCode = CODE_TESTS.filter(
-      (t) => t.subjectId === subjectId && t.topicId === topicId
+      (t) => t.subjectId === subjectId && t.topicId === topicId && !this.isFipiTest(t)
     ).map((t) => ({ ...t, source: 'code' }));
 
     const fromCustom = (this.state.customTests || [])
-      .filter((t) => t.subjectId === subjectId && t.topicId === topicId)
+      .filter((t) => t.subjectId === subjectId && t.topicId === topicId && !this.isFipiTest(t))
       .map((t) => ({ ...t, source: 'custom' }));
 
     // Исключаем дубли по id, если один и тот же тест вставлен и файлом, и кодом
@@ -685,7 +707,45 @@ class StudyStore {
     return merged;
   }
 
-  addCustomTestFromCode(testObj) {
+  getFipiTestsForSubject(subjectId, kindFilter = null) {
+    const matchesKind = (t) => {
+      if (!this.isFipiTest(t)) return false;
+      if (!kindFilter) return true;
+      const k = t.fipiKind || 'block_mock';
+      if (kindFilter === 'variants') return k === 'full_mock' || k === 'block_mock';
+      return k === kindFilter;
+    };
+
+    const fromCustom = [...(this.state.customTests || [])]
+      .reverse()
+      .filter((t) => t.subjectId === subjectId && matchesKind(t))
+      .map((t) => ({ ...t, source: 'custom' }));
+
+    const fromCode = CODE_TESTS.filter(
+      (t) => t.subjectId === subjectId && matchesKind(t)
+    ).map((t) => ({ ...t, source: 'code' }));
+
+    const seen = new Set();
+    const merged = [];
+    for (const item of [...fromCustom, ...fromCode]) {
+      if (!seen.has(item.id)) {
+        seen.add(item.id);
+        merged.push(item);
+      }
+    }
+    return merged;
+  }
+
+  appendQuestionsToCustomTest(testId, extraQuestions = []) {
+    const existing = (this.state.customTests || []).find((t) => t.id === testId);
+    if (!existing) throw new Error('Тест не найден');
+    existing.questions = [...(existing.questions || []), ...extraQuestions];
+    existing.updatedAt = new Date().toISOString();
+    this.save(false, true);
+    return existing;
+  }
+
+  addCustomTestFromCode(testObj, silent = false) {
     const clean = {
       ...testObj,
       id: testObj.id || uid('test'),
@@ -695,7 +755,7 @@ class StudyStore {
       ...(this.state.customTests || []).filter((t) => t.id !== clean.id),
       clean
     ];
-    this.save(false, true);
+    this.save(silent, true);
     return clean;
   }
 
@@ -720,14 +780,15 @@ class StudyStore {
     for (const q of wrongQuestions) {
       const origSubj = q._originSubjectId || subjectId;
       const origTop = q._originTopicId || topicId;
-      const key = `${testId}::${q.id}`;
+      const sourceId = q._originTestId || testId;
+      const key = `${sourceId}::${q._originQuestionId || q.id}`;
       const existing = this.state.mistakes.find((m) => m.key === key);
       if (!existing) {
         this.state.mistakes.unshift({
           key,
           subjectId: origSubj,
           topicId: origTop,
-          testId,
+          testId: sourceId,
           streak: 0,
           addedAt: new Date().toISOString(),
           question: q
@@ -736,7 +797,7 @@ class StudyStore {
         existing.streak = 0;
       }
     }
-    this.save(false, true);
+    this.save(true, true);
   }
 
   resolveMistakeQuestion(mistakeKey, isCorrect) {
@@ -750,7 +811,7 @@ class StudyStore {
     } else {
       item.streak = 0;
     }
-    this.save();
+    // The runner commits all streaks together with the attempt.
   }
 
   getBestAttempt(testId) {
@@ -812,7 +873,7 @@ class StudyStore {
     return filtered.sort((a, b) => a.date.localeCompare(b.date));
   }
 
-  addMockExam({ subjectId, date, source, primaryScore, notes = '' }) {
+  addMockExam({ subjectId, date, source, primaryScore, notes = '' }, silent = false) {
     const subj = this.getSubject(subjectId);
     const maxPrimary = getMaxPrimaryForSubject(subjectId, subj?.maxPrimary);
     const clampedPrimary = Math.max(0, Math.min(maxPrimary, Math.round(Number(primaryScore) || 0)));
@@ -830,7 +891,7 @@ class StudyStore {
       notes: notes.trim()
     };
     this.state.mockExams.push(entry);
-    this.save(false, true);
+    this.save(silent, true);
     return entry;
   }
 
@@ -848,7 +909,7 @@ class StudyStore {
       minutes,
       date: new Date().toISOString().slice(0, 10)
     });
-    this.save(false, true);
+    this.save(this.editing(), true);
   }
 
   getTodayFocusMinutes() {

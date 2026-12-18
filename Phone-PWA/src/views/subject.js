@@ -1,3 +1,4 @@
+import { addStudyButton } from '../utils/generate.js';
 import { store } from '../store/db.js';
 import { ICONS, escapeHtml, openModal, showToast } from '../utils/helpers.js';
 import { isTopicDueForReview } from '../utils/egeScale.js';
@@ -8,6 +9,7 @@ import {
 } from '../utils/aiJsonParser.js';
 import { openPromptReadonlyModal, renderTopicNotesEditor } from './editor.js';
 import { renderTopicTestsView } from './tests.js';
+import { openNoteSearch } from './noteSearch.js';
 
 export function renderSubjectView(container, nav, viewState) {
   const { subjectId, subTab = 'plan', options = {} } = viewState;
@@ -30,7 +32,7 @@ export function renderSubjectView(container, nav, viewState) {
   container.innerHTML = `
     <div class="ios-topbar">
       <div class="ios-topbar-inner">
-        <button class="btn btn-soft btn-sm" id="btn-back-home" style="padding:6px 11px;">
+        <button class="btn btn-soft btn-sm" id="btn-back-home" aria-label="Сегодня" style="padding:6px 11px;">
           <span style="width:16px;height:16px;display:inline-flex;">${ICONS.chevronLeft}</span>
           <span>Сегодня</span>
         </button>
@@ -38,7 +40,7 @@ export function renderSubjectView(container, nav, viewState) {
         <div style="display:flex; align-items:center; gap:8px; min-width:0;">
           <span style="width:10px;height:10px;border-radius:50%;background:${subject.color};flex-shrink:0;"></span>
           <span style="font-weight:650; font-size:16px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis;">
-            ${escapeHtml(subject.name)}
+            <span class="subject-long">${escapeHtml(subject.name)}</span><span class="subject-short">${escapeHtml(subject.shortName || subject.name)}</span>
           </span>
         </div>
 
@@ -76,7 +78,7 @@ export function renderSubjectView(container, nav, viewState) {
           <div class="topic-context-info">
             <div class="topic-context-label">
               <span style="width:7px;height:7px;border-radius:50%;background:${subject.color};display:inline-block;"></span>
-              <span>Выбрана тема (${activeIdx + 1} из ${totalTopics}) · ${activeTopic.completed ? 'Закрыта' : 'Сейчас изучаю'}</span>
+              <span>${activeTopic.parentId ? 'Подтема' : 'Тема'} ${activeIdx + 1} из ${totalTopics}${activeTopic.completed ? ' · Закрыта' : ''}</span>
             </div>
             <div class="topic-context-name">${escapeHtml(activeTopic.title)}</div>
           </div>
@@ -123,6 +125,7 @@ export function renderSubjectView(container, nav, viewState) {
 
   // Позволяем запустить блиц даже если в предмете не выбрана открытая тема
   if (subTab === 'tests' && (options.runBlitz || options.runMistakes)) {
+    viewState.options = {};
     renderTopicTestsView(mount, subject, activeTopic, options);
     return;
   }
@@ -134,16 +137,19 @@ export function renderSubjectView(container, nav, viewState) {
         <div style="font-weight:650;">В плане предмета пока нет тем</div>
         <p style="margin:0; font-size:14px; color:var(--text-secondary);">Добавьте первую тему в план, чтобы вести по ней конспекты, тесты и карточки.</p>
         <button class="btn btn-primary btn-sm" id="btn-empty-create-topic" style="margin-top:6px;">+ Добавить первую тему</button>
+        ${subTab === 'notes' ? '<button class="btn btn-soft-blue btn-sm" id="empty-search">Поиск в конспектах</button>' : ''}
       </div>
     `;
     mount.querySelector('#btn-empty-create-topic').onclick = () => openAddTopicModal(subject);
+    mount.querySelector('#empty-search')?.addEventListener('click', () => openNoteSearch(nav));
     return;
   }
 
   if (subTab === 'plan') {
     renderPlanSubTab(mount, subject, activeTopic, nav);
   } else if (subTab === 'notes') {
-    renderTopicNotesEditor(mount, subject, activeTopic);
+    viewState.options = {};
+    renderTopicNotesEditor(mount, subject, activeTopic, nav, options.noteIndex);
   } else if (subTab === 'tests') {
     renderTopicTestsView(mount, subject, activeTopic, options);
   } else if (subTab === 'cards') {
@@ -179,10 +185,11 @@ function renderPlanSubTab(mount, subject, activeTopic, nav) {
         <div>
           <div style="font-size:15px; font-weight:650;">Маршрут изучения</div>
           <div style="font-size:13px; color:var(--text-secondary);">
-            Выбор темы переключает «Конспект», «Тесты» и «Карточки» под неё.
+            В каждой теме и подтеме свои конспект, тесты и карточки.
           </div>
         </div>
         <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
+          <button class="btn btn-soft btn-sm" id="plan-search">Поиск в конспектах</button>
           ${
             canBlitz
               ? `<button class="btn btn-soft-blue btn-sm" id="btn-plan-blitz">
@@ -233,13 +240,17 @@ function renderPlanSubTab(mount, subject, activeTopic, nav) {
           </div>`
         : groups
             .map(
-              (group) => `
+              (group, groupIndex) => `
           <div class="module-group">
             <div class="module-title-row">
-              <span class="module-title">${escapeHtml(group.module)}</span>
-              <span style="font-size:12px; color:var(--text-tertiary);" class="tabular">
-                ${group.items.filter((x) => x.topic.completed).length}/${group.items.length}
-              </span>
+              <div>
+                <div class="module-title">${escapeHtml(group.module)}</div>
+                <small class="study-muted tabular">${group.items.filter(x => x.topic.completed).length} из ${group.items.length}</small>
+              </div>
+              <div class="study-actions">
+                <button class="btn btn-soft-blue btn-sm" data-module-add="${groupIndex}">+ Тема</button>
+
+              </div>
             </div>
             <div class="plan-list">
               ${group.items
@@ -252,7 +263,7 @@ function renderPlanSubTab(mount, subject, activeTopic, nav) {
                   const dueReview = isTopicDueForReview(topic);
 
                   return `
-                    <div class="plan-item ${isCurrent ? 'is-selected' : ''} ${topic.completed ? 'is-completed' : ''}">
+                    <div class="plan-item ${topic.parentId ? 'plan-child' : ''} ${isCurrent ? 'is-selected' : ''} ${topic.completed ? 'is-completed' : ''}">
                       <button class="plan-check ${topic.completed ? 'completed' : isCurrent ? 'current' : ''}"
                         data-toggle-complete="${topic.id}"
                         title="${topic.completed ? 'Вернуть тему в работу' : 'Закрыть тему'}">
@@ -276,7 +287,8 @@ function renderPlanSubTab(mount, subject, activeTopic, nav) {
                         </div>
                       </div>
 
-                      <div style="display:flex; align-items:center; gap:6px; flex-shrink:0;">
+                      <div class="study-actions plan-actions">
+                        ${topic.parentId ? '' : `<button class="btn btn-soft btn-sm" data-subtopic="${index}">+ Подтема</button>`}
                         ${
                           dueReview
                             ? `<button class="btn btn-sm" style="background:var(--ios-amber-soft); color:var(--ios-amber);" data-mark-reviewed="${topic.id}" title="Отметить повторение темы">Освежил ✓</button>`
@@ -303,6 +315,14 @@ function renderPlanSubTab(mount, subject, activeTopic, nav) {
     }
   `;
 
+  mount.querySelector('#plan-search').onclick = () => openNoteSearch(nav, subject);
+  mount.querySelectorAll('[data-module-add]').forEach(btn => {
+    btn.onclick = () => openAddTopicModal(subject, groups[btn.dataset.moduleAdd].module);
+  });
+  mount.querySelectorAll('[data-subtopic]').forEach(btn => {
+    const parent = subject.topics[btn.dataset.subtopic];
+    btn.onclick = () => openAddTopicModal(subject, parent.module, parent);
+  });
   mount.querySelector('#btn-empty-plan-add')?.addEventListener('click', () =>
     openAddTopicModal(subject)
   );
@@ -350,7 +370,10 @@ function renderPlanSubTab(mount, subject, activeTopic, nav) {
   mount.querySelectorAll('[data-delete-topic]').forEach((btn) => {
     btn.addEventListener('click', (e) => {
       e.stopPropagation();
-      store.deleteTopic(subject.id, btn.getAttribute('data-delete-topic'));
+      const id = btn.dataset.deleteTopic;
+      const hasChildren = subject.topics.some(t => t.parentId === id);
+      if (!confirm(`Убрать тему из плана?${hasChildren ? ' Подтемы останутся самостоятельными темами.' : ''}`)) return;
+      store.deleteTopic(subject.id, id);
       showToast('Тема удалена из плана');
     });
   });
@@ -361,13 +384,14 @@ function renderFlashcardsSubTab(mount, subject, activeTopic) {
   let idx = 0;
   let flipped = false;
 
-  const copyCardsAiPrompt = () => {
-    const prompt = `Создай набор карточек активного припоминания (термины, даты, формулы, исключения) по предмету «${subject.name}» на тему «${activeTopic.title}».
+  const makeCardsPrompt = () => `Создай набор карточек активного припоминания (термины, даты, формулы, исключения) по предмету «${subject.name}» на тему «${activeTopic.title}».
 Верни ТОЛЬКО валидный JSON-массив строго такого формата (формулы можно писать в LaTeX внутри $...$):
 
 [
   { "front": "Термин / Дата / Формула", "back": "Точный краткий ответ" }
 ]`;
+  const copyCardsAiPrompt = () => {
+    const prompt = makeCardsPrompt();
     if (navigator.clipboard?.writeText) {
       navigator.clipboard.writeText(prompt).then(() => showToast('Промпт ИИ для карточек скопирован'));
     } else {
@@ -435,7 +459,7 @@ function renderFlashcardsSubTab(mount, subject, activeTopic) {
           <div class="empty-icon">${ICONS.layers}</div>
           <div style="font-weight:650;">По этой теме пока нет карточек</div>
           <p style="margin:0; font-size:14px; color:var(--text-secondary); max-width:410px;">
-            Тема «${escapeHtml(activeTopic.title)}» пуста. Сгенерируйте колоду карточек через ИИ за 10 секунд или добавьте вручную.
+            Тема «${escapeHtml(activeTopic.title)}» пуста. Сгенерируйте колоду карточек через ИИ или добавьте вручную.
           </p>
           <div style="display:flex; gap:8px; margin-top:6px;">
             <button class="btn btn-soft-blue btn-sm" id="btn-empty-fc-prompt">Промпт ИИ</button>
@@ -498,6 +522,14 @@ function renderFlashcardsSubTab(mount, subject, activeTopic) {
     };
 
     mount.querySelector('#btn-new-card')?.addEventListener('click', openCardModal);
+    addStudyButton(mount.querySelector('#btn-fc-ai-prompt'), 'Создать карточки', () => ({
+      cards: true, prompt: makeCardsPrompt(), context: activeTopic.title,
+      save(list) {
+        const added = store.importFlashcardsFromAi(activeTopic.id,list);
+        draw();
+        showToast('Добавлено карточек — ' + added);
+      }
+    }));
     mount.querySelector('#btn-fc-ai-prompt')?.addEventListener('click', copyCardsAiPrompt);
     mount.querySelector('#btn-empty-fc-prompt')?.addEventListener('click', copyCardsAiPrompt);
     mount.querySelector('#btn-fc-ai-paste')?.addEventListener('click', openPasteCardsModal);
@@ -531,27 +563,28 @@ function renderFlashcardsSubTab(mount, subject, activeTopic) {
   draw();
 }
 
-function openAddTopicModal(subject) {
-  const existingModules = [...new Set(subject.topics.map((t) => t.module))];
-  const defaultModule = existingModules[existingModules.length - 1] || 'Блок 1 · Основной';
+function openAddTopicModal(subject, selectedModule, parent) {
+  const existingModules = [...new Set(subject.topics.map(t => t.module))];
+  const defaultModule = selectedModule || existingModules.at(-1) || 'Блок 1 · Основной';
 
   openModal((sheet, close) => {
     sheet.innerHTML = `
       <div style="display:flex; align-items:center; justify-content:space-between; margin-bottom:14px;">
-        <h3 style="margin:0; font-size:19px;">Добавить тему в план</h3>
+        <h3 style="margin:0; font-size:19px;">${parent ? 'Добавить подтему' : 'Добавить тему в план'}</h3>
         <button class="btn btn-soft btn-sm" id="top-cancel">Отмена</button>
       </div>
 
       <div class="form-group">
         <label class="form-label">Блок / Модуль</label>
-        <input class="ege-input" id="top-mod-in" value="${escapeHtml(defaultModule)}" list="existing-mods" />
+        <input class="ege-input" id="top-mod-in" value="${escapeHtml(defaultModule)}" list="existing-mods" ${parent ? 'readonly' : ''} />
+        ${parent ? `<p class="study-muted">Тема · ${escapeHtml(parent.title)}</p>` : ''}
         <datalist id="existing-mods">
           ${existingModules.map((m) => `<option value="${escapeHtml(m)}"></option>`).join('')}
         </datalist>
       </div>
 
       <div class="form-group">
-        <label class="form-label">Название темы</label>
+        <label class="form-label">Название ${parent ? 'подтемы' : 'темы'}</label>
         <input class="ege-input" id="top-title-in" placeholder="Например: Задание 12 — личные окончания глаголов" autofocus />
       </div>
 
@@ -572,12 +605,9 @@ function openAddTopicModal(subject) {
         showToast('Введите название темы');
         return;
       }
-      const created = store.addTopic(subject.id, { title, module });
-      if (created && makeActive) {
-        store.setActiveTopic(subject.id, created.id);
-      }
+      store.addTopic(subject.id, { title, module, makeActive, parentId:parent?.id });
       close();
-      showToast('Тема добавлена в план');
+      showToast(parent ? 'Подтема добавлена' : 'Тема добавлена в план');
     };
   });
 }

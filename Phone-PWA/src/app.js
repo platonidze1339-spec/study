@@ -48,6 +48,12 @@ class FocusStudyApp {
   }
 
   updateStatus() {
+    const badge = this.root.querySelector('#mistakes-count');
+    if (badge) {
+      const count = store.state.mistakes.length;
+      badge.hidden = !count;
+      if (badge.textContent !== String(count)) badge.textContent = String(count);
+    }
     const warning = document.getElementById('save-warning');
     warning.hidden = !store.saveFailed;
     if (store.saveFailed) warning.querySelector('span').textContent = store.localStatus;
@@ -123,14 +129,16 @@ class FocusStudyApp {
 
   navigate(tab) {
     if (tab === 'subject') {
+      const studying = this.route.tab === 'home' && store.getSubject(store.state.profile.studySubjectId);
       const fallback =
+        studying?.id ||
         store.getSubject(this.route.subjectId)?.id ||
         store.getSubject(store.state.profile.lastSubjectId)?.id ||
         store.getSubjects()[0]?.id;
       this.route = {
         tab: 'subject',
         subjectId: fallback,
-        subTab: this.route.subTab || 'plan',
+        subTab: studying && studying.id !== this.route.subjectId ? 'plan' : this.route.subTab || 'plan',
         options: {}
       };
     } else {
@@ -257,7 +265,7 @@ class FocusStudyApp {
           <button class="tab-item ${this.route.tab === 'home' ? 'active' : ''}" data-nav="home">
             ${ICONS.home}
             <span>Сегодня</span>
-            ${mistakesCount > 0 ? `<span class="tab-badge tabular">${mistakesCount}</span>` : ''}
+            <span class="tab-badge tabular" id="mistakes-count" ${mistakesCount ? '' : 'hidden'}>${mistakesCount}</span>
           </button>
           <button class="tab-item ${this.route.tab === 'subject' ? 'active' : ''}" data-nav="subject">
             ${ICONS.book}

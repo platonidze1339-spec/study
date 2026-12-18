@@ -428,3 +428,24 @@ export function mountSupabase(root, store) {
   };
   draw();
 }
+
+export function requestStudyAI(prompt, signal) { return sendStudyRequest(prompt, signal); }
+async function sendStudyRequest(prompt, signal) {
+  const local = location.origin === 'http://localhost:8080';
+  if (!navigator.onLine) throw Error('Для генерации нужен интернет.');
+  if (!local && !cloudSession?.access_token) throw Error('Войдите в Supabase через настройки или запустите «Фокус» на ПК с ИИ.');
+  const headers = {'Content-Type':'application/json'};
+  if (!local) Object.assign(headers,{apikey:publishableKey,Authorization:'Bearer '+cloudSession.access_token});
+  let response;
+  try {
+    response = await fetch(local ? '/api/generate' : projectUrl+'/functions/v1/generate',{
+      method:'POST',headers,body:JSON.stringify({prompt}),signal:AbortSignal.any([signal,AbortSignal.timeout(250000)]),
+      cache:'no-store',redirect:'error'
+    });
+  } catch { throw Error('Проверьте интернет и доступность сервера генерации.'); }
+  const data = await response.json().catch(()=>null);
+  if (!response.ok || !data?.content) throw Error(data?.error || (local ?
+    'Откройте приложение через «Запустить с ИИ.cmd».' : 'Проверьте вход в аккаунт и публикацию функции generate.'));
+  return data.content;
+};
+

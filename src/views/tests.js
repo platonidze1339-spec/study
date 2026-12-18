@@ -1,3 +1,4 @@
+import { addStudyButton } from '../utils/generate.js';
 import { store } from '../store/db.js';
 import {
   ICONS,
@@ -233,7 +234,7 @@ export function renderTopicTestsView(mount, subject, topic, options = {}) {
         </div>
         <div style="font-size:17px; font-weight:650;">Для этой темы пока нет тестов</div>
         <p style="margin:0; font-size:14px; color:var(--text-secondary); max-width:450px;">
-          Тема «${escapeHtml(topic?.title || '')}» чиста. Нажмите <b>«Промпт ИИ»</b>, сгенерируйте тест (формулы поддерживаются через <code>$...$</code>) и вставьте код здесь либо положите файл в <code>content/tests/${escapeHtml(subject.id)}/</code>.
+          Тема «${escapeHtml(topic?.title || '')}» пока пуста. Нажмите «Создать тест» или импортируйте готовый JSON.
         </p>
         <div style="display:flex; gap:8px; margin-top:8px; flex-wrap:wrap; justify-content:center;">
           <button class="btn btn-soft-blue btn-sm" id="btn-empty-copy-ai">Скопировать промпт темы</button>
@@ -301,6 +302,19 @@ export function renderTopicTestsView(mount, subject, topic, options = {}) {
     }
   `;
 
+  addStudyButton(mount.querySelector('#btn-copy-ai-prompt'), 'Создать тест', () => ({
+    context: topic.title,
+    prompt: buildAiTestPrompt(subject,topic).split('Вот исходный материал')[0],
+    save(data) {
+      data.subjectId = subject.id;
+      data.topicId = topic.id;
+      delete data.fipiKind;
+      data.questions = normalizeQuestionList(data.questions,data);
+      store.addCustomTestFromCode(data);
+      renderTopicTestsView(mount,subject,topic);
+      showToast('Тест добавлен в тему');
+    }
+  }));
   const copyPromptHandler = () => {
     const promptText = buildAiTestPrompt(subject, topic);
     if (navigator.clipboard?.writeText) {

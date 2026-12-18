@@ -1,3 +1,4 @@
+import { openNoteSearch } from './noteSearch.js';
 import { store } from '../store/db.js';
 import {
   ICONS,
@@ -42,8 +43,7 @@ export function renderHomeView(container, nav) {
       </button>`
     : '';
 
-  const resumeSubject =
-    subjects.find((s) => s.id === state.profile.lastSubjectId) || subjects[0] || null;
+  const resumeSubject = store.getSubject(state.profile.studySubjectId);
   const resumeTopic = resumeSubject ? store.getActiveTopic(resumeSubject.id) : null;
 
   // Spaced Repetition & Global Blitz
@@ -65,6 +65,7 @@ export function renderHomeView(container, nav) {
   const allMocks = store.getMockExams();
   const latestMock = allMocks.length ? allMocks[allMocks.length - 1] : null;
   const latestMockSubj = latestMock ? store.getSubject(latestMock.subjectId) : null;
+  const totalFipiPacks = subjects.reduce((acc, s) => acc + store.getFipiTestsForSubject(s.id).length, 0);
 
   container.innerHTML = `
     <div class="page-container">
@@ -83,6 +84,13 @@ export function renderHomeView(container, nav) {
         </div>
       </header>
 
+      <div class="study-selector">
+        <label for="today-subject">Сейчас изучаю</label>
+        <select id="today-subject" class="ege-input" ${subjects.length ? '' : 'disabled'}>
+          <option value="" disabled ${resumeSubject ? '' : 'selected'}>Выберите предмет</option>
+          ${subjects.map(s => `<option value="${escapeHtml(s.id)}" ${s === resumeSubject ? 'selected' : ''}>${escapeHtml(s.name)}</option>`).join('')}
+        </select>
+      </div>
       ${
         resumeSubject && resumeTopic
           ? renderResumeCard(resumeSubject, resumeTopic)
@@ -97,7 +105,10 @@ export function renderHomeView(container, nav) {
 
       <div class="section-header">
         <h2 class="section-title">Самостоятельное обучение</h2>
-        <button class="section-link" id="btn-add-subject">+ Предмет</button>
+        <div class="study-actions">
+          <button class="section-link" id="find-notes">Поиск в конспектах</button>
+          <button class="section-link" id="btn-add-subject">+ Предмет</button>
+        </div>
       </div>
 
       <div class="subjects-grid">
@@ -175,17 +186,19 @@ export function renderHomeView(container, nav) {
 
           <div class="card card-interactive" id="card-mocks-jump" style="padding: 14px 18px; display:flex; align-items:center; justify-content:space-between; gap:12px;">
             <div>
-              <div style="font-size:15px; font-weight:650; margin-bottom:2px;">Пробники · 100 баллов</div>
+              <div style="font-size:15px; font-weight:650; margin-bottom:2px;">Пробники ФИПИ и нарешка №</div>
               <div style="font-size:13px; color:var(--text-secondary);">
                 ${
                   latestMock
-                    ? `${escapeHtml(latestMockSubj?.shortName || 'ЕГЭ')}: <b>${latestMock.secondaryScore}</b> б. (${latestMock.primaryScore}/${latestMock.maxPrimary})`
-                    : 'Запиши первый вариант для графика'
+                    ? `${escapeHtml(latestMockSubj?.shortName || 'ЕГЭ')}: <b>${latestMock.secondaryScore}</b> б.${totalFipiPacks > 0 ? ` · В базе ФИПИ: ${totalFipiPacks}` : ' · Варианты по блокам'}`
+                    : totalFipiPacks > 0
+                      ? `Сгенерировано вариантов и пачек ФИПИ: <b>${totalFipiPacks}</b>`
+                      : 'Собери вариант ФИПИ по блокам или пачку одного №'
                 }
               </div>
             </div>
             <span class="pill-badge tabular" style="background:var(--ios-blue-soft); color:var(--ios-blue);">
-              ${latestMock ? `${latestMock.secondaryScore} б.` : '+'}
+              ${latestMock ? `${latestMock.secondaryScore} б.` : 'ФИПИ'}
             </span>
           </div>
 
@@ -209,6 +222,16 @@ export function renderHomeView(container, nav) {
     </div>
   `;
 
+  const picker = container.querySelector('#today-subject');
+  picker.onchange = () => store.selectStudySubject(picker.value);
+  container.querySelector('#find-notes').onclick = () => openNoteSearch(nav);
+  const startToday = minutes => {
+    if (resumeSubject) return nav.startFocusTimer(minutes, resumeSubject.id);
+    if (!subjects.length) return openAddSubjectModal();
+    picker.focus();
+    showToast('Выберите предмет для фокус-сессии');
+  };
+
   container.querySelector('#btn-mode-pill')?.addEventListener('click', () => {
     nav.navigate('settings');
   });
@@ -218,7 +241,7 @@ export function renderHomeView(container, nav) {
       const subjectId = el.getAttribute('data-open-subject');
       const tab = el.getAttribute('data-target-tab') || 'plan';
       const topicId = el.getAttribute('data-focus-topic');
-      if (topicId) store.setActiveTopic(subjectId, topicId);
+      if (topicId) store.setActiveTopic(subjectId, topicId, true);
       nav.openSubject(subjectId, tab);
     });
   });
@@ -258,13 +281,13 @@ export function renderHomeView(container, nav) {
   });
 
   container.querySelector('#btn-quick-focus')?.addEventListener('click', () => {
-    nav.startFocusTimer(25, resumeSubject?.id || subjects[0]?.id);
+    startToday(25);
   });
 
   container.querySelectorAll('[data-start-pomo]').forEach((btn) => {
     btn.addEventListener('click', () => {
       const mins = Number(btn.getAttribute('data-start-pomo'));
-      nav.startFocusTimer(mins, resumeSubject?.id || subjects[0]?.id);
+      startToday(mins);
     });
   });
 
@@ -338,28 +361,16 @@ function renderSpacedRepetitionSection(dueReviews, globalBlitzAvailable) {
   `;
 }
 
-function renderCleanPersonalWelcomeCard(firstSubj) {
+function renderCleanPersonalWelcomeCard(subject) {
   return `
     <section class="resume-hero">
-      <div class="resume-top">
-        <span class="pill-badge" style="background:var(--ios-green-soft); color:var(--ios-green);">
-          Полноценный личный режим
-        </span>
-        <span style="font-size:12.5px; color:var(--text-secondary);">Чистое пространство в IndexedDB</span>
-      </div>
-      <div>
-        <h2 class="resume-topic-title">Составьте свой реальный маршрут подготовки</h2>
-        <p class="resume-meta">Откройте любой предмет ниже, добавьте первые темы в пошаговый план — и ведите конспекты, кодовые тесты, карточки и пробники без демо-данных.</p>
-      </div>
-      ${
-        firstSubj
-          ? `<div class="resume-actions">
-              <button class="btn btn-primary btn-sm" data-open-subject="${firstSubj.id}" data-target-tab="plan">
-                Открыть план: ${escapeHtml(firstSubj.name)} →
-              </button>
-            </div>`
-          : ''
-      }
+      <h2 class="resume-topic-title">${subject ? escapeHtml(subject.name) : 'С чего начнём?'}</h2>
+      <p class="resume-meta">${subject
+        ? 'Добавьте первую тему в план, чтобы начать занятие.'
+        : 'Выберите предмет выше. Можно заглядывать в другие конспекты и возвращаться к своему занятию.'}</p>
+      ${subject ? `<div class="resume-actions">
+        <button class="btn btn-primary btn-sm" data-open-subject="${subject.id}" data-target-tab="plan">Открыть план</button>
+      </div>` : ''}
     </section>
   `;
 }

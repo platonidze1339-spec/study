@@ -1,3 +1,4 @@
+import { addStudyButton } from '../utils/generate.js';
 import { store } from '../store/db.js';
 import {
   convertPrimaryToSecondary,
@@ -266,10 +267,10 @@ function renderFipiVariantsSection(
             <span class="micro-tag tabular">КИМ: ${blueprint.totalTasks} зад. · ${blueprint.maxPrimary} перв. б.</span>
           </div>
           <h2 style="margin:8px 0 3px; font-size:18.5px; font-weight:700; letter-spacing:-0.018em;">
-            Конструктор пробника ЕГЭ через промпт
+            Конструктор пробника ЕГЭ
           </h2>
           <div style="font-size:13px; color:var(--text-secondary);">
-            Собери полноценный вариант ЕГЭ или тематический пробник по нужным блокам ФИПИ, скопируй промпт для ИИ и вставь готовый JSON.
+            Выберите блоки ФИПИ и нажмите «Создать пробник». Перед сохранением можно проверить задания и ответы.
           </div>
         </div>
       </div>
@@ -395,7 +396,7 @@ function renderFipiVariantsSection(
         <div class="empty-icon" style="background:${subject.softBg}; color:${subject.color};">${ICONS.spark}</div>
         <div style="font-size:17px; font-weight:650;">Пока нет интерактивных вариантов</div>
         <p style="margin:0; font-size:14px; color:var(--text-secondary); max-width:460px;">
-          Выберите блоки выше (или полный КИМ), нажмите <b>«Скопировать промпт ФИПИ»</b>, отправьте его в любой ИИ (ChatGPT, Claude, Gemini, DeepSeek) и вставьте полученный JSON через <b>«+ Вставить вариант»</b>.
+          Нажмите «Создать пробник» или вставьте готовый вариант через JSON.
         </p>
       </div>
     `
@@ -482,6 +483,11 @@ function renderFipiVariantsSection(
     };
   });
 
+  addStudyButton(mount.querySelector('#btn-copy-var-prompt'), 'Создать пробник', () => ({
+    context: subject.name, prompt: makeVariantPrompt(), tasks: resolvedTasks,
+    save: data => saveStudyMock(data, subject, isFullBlocks && bState.partScope === 'all' ? 'full_mock' : 'block_mock',
+      rootContainer, blueprint.blocks.filter(b=>bState.selectedBlockIds.includes(b.id)))
+  }));
   const makeVariantPrompt = () =>
     buildFipiVariantPrompt(subject, {
       selectedBlockIds: bState.selectedBlockIds,
@@ -749,7 +755,7 @@ function renderFipiSingleNumberSection(
         <div class="empty-icon" style="background:${subject.softBg}; color:${subject.color};">${ICONS.layers}</div>
         <div style="font-size:17px; font-weight:650;">Нет пачек по отдельным номерам</div>
         <p style="margin:0; font-size:14px; color:var(--text-secondary); max-width:450px;">
-          Хочешь добить западающий номер ЕГЭ? Выбери номер выше, скопируй промпт на 10–30 заданий по нужным блокам ФИПИ и вставь JSON от ИИ.
+          Выберите номер ЕГЭ и нажмите «Создать задания».
         </p>
       </div>
     `
@@ -822,6 +828,13 @@ function renderFipiSingleNumberSection(
     };
   });
 
+  addStudyButton(mount.querySelector('#btn-copy-drill-prompt'), 'Создать задания', () => ({
+    context: subject.name + ' · № ' + activeTask.num, prompt: makeDrillPrompt(),
+    tasks: Array.from({length:bState.drillCount},()=>activeTask),
+    save: data => saveStudyMock(data,subject,'number_drill',rootContainer,
+      getBlocksForTaskNumber(blueprint,activeTask.num).filter(b=>!bState.drillSubBlockIds.length ||
+        bState.drillSubBlockIds.includes(b.id)),activeTask.num)
+  }));
   const makeDrillPrompt = () =>
     buildFipiSingleNumberPrompt(subject, {
       taskNumber: activeTask.num,
@@ -978,6 +991,16 @@ function bindFipiTestCardEvents(
       });
     };
   });
+}
+
+function saveStudyMock(data,subject,kind,container,blocks,num) {
+  Object.assign(data,{subjectId:subject.id,topicId:'__fipi__',fipiKind:kind,
+    fipiBlocks:blocks.map(b=>b.title),targetEgeNumber:num ? String(num) : undefined});
+  data.questions = normalizeQuestionList(data.questions,data);
+  store.addCustomTestFromCode(data);
+  activeMocksSubTab = num ? 'drills' : 'variants';
+  renderMocksView(container);
+  showToast('Добавлено заданий — ' + data.questions.length);
 }
 
 function openPasteFipiCodeModal(rootContainer, subject, blueprint, bState, defaultKind = 'full_mock') {
