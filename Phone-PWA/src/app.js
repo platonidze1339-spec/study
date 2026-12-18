@@ -64,7 +64,7 @@ class FocusStudyApp {
     const sideToggle = document.getElementById('toggle-side-note-tools');
     if (sideToggle) sideToggle.checked = store.sideNoteTools;
     const editor = this.root.querySelector('#editor-paste-zone');
-    if (editor) editor.classList.toggle('editor-side', store.sideNoteTools);
+    if (editor) editor.classList.toggle('editor-side', store.sideNoteTools && editor.classList.contains('nb-write'));
     strip.hidden = !store.showSyncStrip && !this.waiting;
     strip.querySelector('span').hidden = !store.showSyncStrip;
     this.root.classList.toggle('without-sync-strip', strip.hidden);

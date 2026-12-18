@@ -1,12 +1,13 @@
 import {createInterface} from 'node:readline/promises';
-import {listModels,matchModel,defaultModel,base} from './supabase/functions/generate/provider.mjs';
+import {listModels,matchModel,defaultModel,base,parseModelIds} from './supabase/functions/generate/provider.mjs';
 
 console.log('API — '+base);
-const {ids,error}=await listModels(process.env.FOCUS_AI_KEY);
-const preferred=process.env.FOCUS_AI_MODEL || (ids && matchModel(ids));
+const configured=parseModelIds(process.env.FOCUS_AI_MODEL);
+const {ids,error}=configured.length > 1 ? {} : await listModels(process.env.FOCUS_AI_KEY);
+const preferred=configured[0] || (ids && matchModel(ids));
 if(error) console.log(error);
 if(preferred && (!ids || ids.includes(preferred))) {
-  process.env.FOCUS_AI_MODEL=preferred;
+  process.env.FOCUS_AI_MODEL=configured.length > 1 ? configured.join(',') : preferred;
 } else {
   const options=(ids||[]).sort((a,b)=>Number(/deepseek/i.test(b))-Number(/deepseek/i.test(a)));
   if(ids) console.log('Точного совпадения нет. Выберите модель из каталога. Тарифы могут отличаться.');
@@ -24,5 +25,5 @@ if(preferred && (!ids || ids.includes(preferred))) {
     }
   } finally {rl.close()}
 }
-console.log('Модель — '+process.env.FOCUS_AI_MODEL);
+console.log('Выбор модели в приложении — Настройки → Модель ИИ');
 await import('./server.mjs');

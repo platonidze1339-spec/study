@@ -1,3 +1,10 @@
+import {noteHistory,noteText,cleanNoteHtml,sectionEnd,moveNoteBlocks,blockText} from '../utils/noteBlocks.js';
+import {openNoteAssistant} from './noteAssistant.js';
+import {editNoteImage} from './noteImage.js';
+import {startChronology,renderChronology,openChronologyNode,watchChronologySize} from './chronology.js';
+import {chronologyPrompt} from '../utils/chronology.js';
+import {notebookModes,notebookTools,notebookSettings,editNotebookSettings,notebookDialog,
+  noteTemplates,noteCollection,notebookScratch,renderStudyBlock,updateStudyBlock,createStudyBlock} from './noteTools.js';
 import { store } from '../store/db.js';
 import { updateNoteViewport } from './noteViewport.js';
 import { openNoteSearch } from './noteSearch.js';
@@ -26,17 +33,9 @@ const FORMULA_SNIPPETS = [
   { label: 'Логарифм', tex: '\\log_{2}(x + 1) \\ge 3' }
 ];
 
-const NOTE_BLOCK_TOOLS = [
-  ['h2', 'Раздел', 'H₂'],
-  ['p', 'Абзац', '¶'],
-  ['check', 'Чек-лист', ICONS.check],
-  ['spoiler', 'Спойлер', ICONS.layers],
-  ['formula', 'Формула', '∑']
-];
-
 export function renderTopicNotesEditor(mount, subject, topic, nav, noteIndex) {
   let note = store.getTopicNote(topic.id);
-  let activeBlockId = note?.blocks?.[0]?.id || null;
+  let activeBlockId = note?.blocks?.at(-1)?.id || null;
   let activeCellCoords = null;
   let editingFormulaId = null;
 
@@ -45,7 +44,7 @@ export function renderTopicNotesEditor(mount, subject, topic, nav, noteIndex) {
     if (navigator.clipboard?.writeText) {
       navigator.clipboard.writeText(promptText).then(() => {
         showToast('Промпт ИИ для конспекта скопирован');
-      });
+      }).catch(() => openPromptReadonlyModal('Промпт ИИ для конспекта', promptText));
     } else {
       openPromptReadonlyModal('Промпт ИИ для конспекта', promptText);
     }
@@ -68,6 +67,7 @@ export function renderTopicNotesEditor(mount, subject, topic, nav, noteIndex) {
         <div style="display:flex; gap:8px; flex-wrap:wrap; justify-content:center; margin-top:8px;">
           <button class="btn btn-primary btn-sm" id="btn-init-note">Начать конспект</button>
           <button class="btn btn-soft btn-sm" id="empty-note-search">Поиск в конспектах</button>
+          <button class="btn btn-soft-blue btn-sm" id="empty-assistant">✦ Создать с ИИ</button>
           <button class="btn btn-soft-blue btn-sm" id="btn-ai-note-prompt">Промпт для ИИ</button>
           <button class="btn btn-soft btn-sm" id="btn-ai-note-paste">+ Вставить код конспекта</button>
         </div>
@@ -79,318 +79,680 @@ export function renderTopicNotesEditor(mount, subject, topic, nav, noteIndex) {
       store.ensureTopicNote(topic.id, topic.title);
       renderTopicNotesEditor(mount, subject, topic, nav);
     };
+    mount.querySelector('#empty-assistant').onclick = () => openNoteAssistant({subject,topic,empty:true,
+      apply:result=>store.saveTopicNoteBlocks(topic.id,result,false)});
     mount.querySelector('#empty-note-search').onclick = () => openNoteSearch(nav);
     mount.querySelector('#btn-ai-note-prompt').onclick = copyAiNotePrompt;
     mount.querySelector('#btn-ai-note-paste').onclick = () => openPasteAiNote(false);
     return;
   }
 
-  let blocks = structuredClone(note.blocks || []);
 
-  const persistSilent = () => {
-    store.saveTopicNoteBlocks(topic.id, blocks, true);
-  };
-
-  const insertImageFile = async (file) => {
-    if (!file || !file.type.startsWith('image/')) return;
-    try {
-      showToast('Сжатие и сохранение в IndexedDB...');
-      const mediaId = await store.saveImageFromFile(file);
-      const imgBlock = {
-        id: uid('imgb'),
-        type: 'image',
-        mediaId,
-        caption: ''
-      };
-      const curIdx = blocks.findIndex((b) => b.id === activeBlockId);
-      if (curIdx >= 0) blocks.splice(curIdx + 1, 0, imgBlock);
-      else blocks.push(imgBlock);
-      activeBlockId = imgBlock.id;
-      persistSilent();
-      redraw();
-      showToast('Изображение сохранено в IndexedDB');
-    } catch (err) {
-      showToast(`Ошибка загрузки: ${err.message}`);
+  let blocks=structuredClone(note.blocks);
+  const history=noteHistory(blocks);
+  const folded=new Set(), revealed=new Set(), hiddenColumns=new Map();
+  const fittedTrees=new Set();
+  const treeSizes=new ResizeObserver(entries=>{
+    for(const {target} of entries) {
+      if(!target.isConnected) continue;
+      const b=blocks[+target.closest('.nb-block').dataset.index];
+      if(b) watchChronologySize(target,fittedTrees.has(b.id));
     }
-  };
+  });
+  let mode='write', settings=notebookSettings(), savedRange=null, dragIndex=-1;
+  let outline=false, reference=null, slash=null;
+  const get=s=>mount.querySelector(s);
+  const active=()=>blocks.find(b=>b.id===activeBlockId);
+  const index=()=>blocks.findIndex(b=>b.id===activeBlockId);
+  const canvas=()=>get('#editor-canvas');
+  const writing=()=>mode==='write';
+  const fields='.cell-editable,.note-editable[data-field="html"]';
+  const scratchPanel=()=>get('.nb-scratch');
+  const button=(key,label,title=label)=>`<button type="button" class="tool-btn" data-tool="${key}" title="${escapeHtml(title)}" aria-label="${escapeHtml(title)}">${label}</button>`;
+  const markers=()=>settings.markers.map(([k,label,color])=>button('mark-'+k,
+    `<span class="callout-dot" style="background:${color}"></span>`,label)).join('');
+  const formatting=()=>button('bold','<b>B</b>','Жирный')+button('italic','<i>I</i>','Курсив')+
+    button('underline','<u>U</u>','Подчеркнуть')+button('erase','T×','Очистить форматирование')+markers();
+  const selectionTools=()=>button('assistant','✦ ИИ')+button('gap','Пропуск')+button('comment','На поля')+formatting();
 
-  const redraw = (focusBlockId = null) => {
-    const scrollPositions = Array.from(mount.querySelectorAll('.editor-toolbar, .toolbar-row'),
-      bar => [bar.scrollLeft, bar.scrollTop]);
-    mount.innerHTML = `
-      <div style="display:flex; align-items:center; justify-content:space-between; gap:8px; margin-bottom:10px; flex-wrap:wrap;">
-        <span style="font-size:12.5px; color:var(--text-secondary);">
-          Поддерживается вставка скриншотов/карт из буфера (Ctrl+V / Вставить) прямо в конспект
-        </span>
-        <div style="display:flex; gap:6px;">
-          <button type="button" class="btn btn-soft btn-sm" id="btn-top-ai-prompt">
-            <span style="width:14px;height:14px;display:inline-flex;">${ICONS.copy}</span>
-            <span>Промпт ИИ</span>
-          </button>
-          <button type="button" class="btn btn-soft-blue btn-sm" id="btn-top-ai-paste">
-            <span style="width:14px;height:14px;display:inline-flex;">${ICONS.code}</span>
-            <span>+ Код ИИ</span>
-          </button>
+  function updateHistory() {
+    for(const k of ['undo','redo']) {
+      const btn=get('[data-tool="'+k+'"]');
+      if(btn) btn.disabled=!history.can(k==='redo');
+    }
+  }
+  function persistSilent(key) {
+    history.record(blocks,key);
+    store.saveTopicNoteBlocks(topic.id,blocks,true);
+    updateHistory();
+  }
+  function commit(focus) {
+    persistSilent();
+    redraw(focus);
+  }
+  function undo(redo=false) {
+    const next=history.step(redo);
+    if(!next) return;
+    blocks=next;
+    if(!active()) activeBlockId=blocks[0]?.id;
+    editingFormulaId=null;
+    store.saveTopicNoteBlocks(topic.id,blocks,true);
+    redraw(activeBlockId);
+  }
+  function insert(items) {
+    syncActiveDomContent();
+    const at=index();
+    const replace=slash && slash===activeBlockId;
+    if(replace) slash=null;
+    if(active()?.type==='h2') folded.delete(activeBlockId);
+    blocks.splice(at<0?blocks.length:at+Number(!replace),Number(replace),...items);
+    activeBlockId=items[0].id;
+    commit(activeBlockId);
+  }
+  async function insertImageFile(file) {
+    if(!file?.type.startsWith('image/')) return;
+    try {
+      const mediaId=await store.saveImageFromFile(file);
+      if(mount.isConnected && writing()) insert([{id:uid('imgb'),type:'image',mediaId,caption:''}]);
+    } catch(e) {showToast(e.message);}
+  }
+
+  function toolbar() {
+    if(!writing()) return '<div class="editor-toolbar" hidden></div>';
+    return `<div class="editor-toolbar" role="group" aria-label="Инструменты конспекта">
+      <div class="toolbar-row">
+        ${button('insert','＋ Вставить','Вставить блок или команду /')}${button('undo','↶','Отменить')}${button('redo','↷','Повторить действие')}
+        ${button('assistant','✦ ИИ')}${settings.pins.map(k=>button(k,notebookTools[k].split(' · ')[0],notebookTools[k])).join('')}
+        <span class="tool-divider"></span>${formatting()}${button('gap','Пропуск')}${button('comment','На поля')}
+      </div>
+      <div class="toolbar-row">
+        ${button('outline','План')}${button('search','Поиск')}${button('collection','Подборка')}
+        <span class="tool-divider"></span>
+        ${PARAGRAPH_HIGHLIGHTS.map(hl=>button('hl-'+hl.key,`<span class="callout-dot" style="background:${hl.dot}"></span><span class="toolbar-full-label">${hl.label.split(' / ')[0]}</span><span class="rail-label">${hl.label.split(' / ')[0]}</span>`,hl.label)).join('')}
+        ${button('settings','⚙','Настроить панель и маркеры')}
+      </div>
+      <input type="file" id="note-img-input" accept="image/*" hidden>
+    </div>`;
+  }
+
+  function renderCanvas() {
+    let collapsed=false;
+    const counters=[];
+    return blocks.map((b,i)=>{
+      const heading=['h1','h2'].includes(b.type);
+      if(heading) collapsed=false;
+      const hidden=collapsed || (mode==='brief' && !heading && !b.highlight && b.type!=='formula' &&
+        !/inline-marker-|note-gap/.test(JSON.stringify(b)));
+      if(b.type==='h2') collapsed=folded.has(b.id);
+      const depth=b.indent||0;
+      counters.length=b.list?depth+1:0;
+      if(b.list) counters[depth]=b.list==='ol'?(counters[depth]||0)+1:0;
+      const view=b.type==='spoiler' && !writing()?{...b,open:revealed.has(b.id)}:b;
+      const content=b.type==='chronology' ? renderChronology(b,mode,hiddenColumns.get(b.id)) :
+        ['timeline','chain','columns'].includes(b.type) ? renderStudyBlock(b,mode,hiddenColumns.get(b.id)) :
+        renderBlockHtml(view,editingFormulaId);
+      return `<section class="nb-block${b.list?' nb-list':''}" data-index="${i}" ${hidden?'hidden':''} style="--indent:${depth}">
+        ${writing()?`<button class="nb-handle" draggable="true" data-move="${i}" title="Переместить блок" aria-label="Переместить блок">⠿</button>`:''}
+        ${b.type==='h2'?`<button class="nb-fold" aria-expanded="${!collapsed}" data-fold="${i}" title="Свернуть или раскрыть раздел">${collapsed?'▸':'▾'}</button>`:''}
+        ${b.list?`<span class="nb-bullet">${b.list==='ol'?counters[depth]+'.':'•'}</span>`:''}
+        ${content}
+        ${(b.comments||[]).map((c,n)=>`<aside class="nb-comment"><small>${escapeHtml(c.quote)}</small>${escapeHtml(c.text)}
+          ${writing()?`<button data-comment="${n}" aria-label="Удалить заметку">×</button>`:''}</aside>`).join('')}
+      </section>`;
+    }).join('');
+  }
+
+  function redraw(focusBlockId=null) {
+    treeSizes.disconnect();
+    const scroll=[...mount.querySelectorAll('.editor-toolbar,.toolbar-row')].map(x=>[x.scrollLeft,x.scrollTop]);
+    const draft=scratchPanel();
+    const ref=get('.nb-source');
+    savedRange=null;slash=null;activeCellCoords=null;
+    const side=writing() && store.sideNoteTools;
+    mount.innerHTML=`<div class="nb-header">
+      <div class="nb-modes">${Object.entries(notebookModes).map(([k,label])=>`<button data-mode="${k}" aria-pressed="${k===mode}">${label}</button>`).join('')}</div>
+      <div class="nb-row">${writing()?button('copy','Промпт ИИ')+button('paste','+ Код ИИ')+button('scratch','Черновик')+button('source','Источник'):
+        button('outline','План')+button('collection','Подборка')+button('search','Поиск')}${button('print','PDF')}</div>
+      </div>
+      <div class="nb-work${outline?' with-outline':''}${reference?' with-source':''}">
+        ${outline?'<aside class="nb-outline"></aside>':''}
+        ${reference?'<div class="nb-source"></div>':''}
+        <div class="editor-shell ${side?'editor-side':''} nb-${mode}" id="editor-paste-zone" style="${settings.markers.map(([k,,color])=>'--mark-'+k+':'+color).join(';')}">
+          ${toolbar()}
+          <div class="editor-blocks" id="editor-canvas">${renderCanvas()}</div>
+          <div class="editor-footer">${writing()?`<span>${blocks.length} блоков · / для вставки</span><button id="btn-clear-note">Очистить конспект темы</button>`:
+            mode==='review'?'Нажмите на пропуск, чтобы открыть ответ.':''}</div>
         </div>
       </div>
-
-      <div class="editor-shell${store.sideNoteTools ? ' editor-side' : ''}" id="editor-paste-zone">
-        <div class="editor-toolbar" role="group" aria-label="Инструменты конспекта">
-          <div class="toolbar-row">
-            <button type="button" class="tool-btn note-tool" id="note-outline" aria-label="План конспекта">
-              <span class="rail-symbol" aria-hidden="true">${ICONS.layers}</span>
-              <span>План<span class="toolbar-full-label"> конспекта</span></span>
-            </button>
-            <button type="button" class="tool-btn note-tool" id="note-search" aria-label="Поиск в конспектах">Поиск</button>
-            <span class="tool-divider"></span>
-            ${NOTE_BLOCK_TOOLS.map(([type, label, icon]) => `
-              <button type="button" class="tool-btn" data-add-block="${type}" aria-label="Добавить блок «${label}»">
-                <span class="rail-symbol" aria-hidden="true">${icon}</span>
-                <span><span class="toolbar-plus">+ </span>${label}</span>
-              </button>`).join('')}
-            <button type="button" class="tool-btn" data-add-block="table">
-              <span style="width:13px;height:13px;display:inline-flex;">${ICONS.table}</span>
-              <span>Таблица</span>
-            </button>
-            <label class="tool-btn" style="cursor:pointer;" title="Добавить карту, чертёж или схему в IndexedDB">
-              <span style="width:14px;height:14px;display:inline-flex;">${ICONS.image}</span>
-              <span>Фото</span>
-              <input type="file" id="note-img-input" accept="image/*" style="display:none;" />
-            </label>
-
-            <span class="tool-divider"></span>
-
-            <button type="button" class="tool-btn" data-cmd="bold" title="Жирный"><b>B</b></button>
-            <button type="button" class="tool-btn" data-cmd="italic" title="Курсив"><i>I</i></button>
-            <button type="button" class="tool-btn" data-cmd="underline" title="Подчёркнутый"><u>U</u></button>
-
-            <span class="tool-divider"></span>
-
-            <button type="button" class="tool-btn" data-inline-hl="inline-marker-yellow" title="Выделить выбранные слова жёлтым">
-              <span class="callout-dot" style="background:#FACC15;"></span>
-            </button>
-            <button type="button" class="tool-btn" data-inline-hl="inline-marker-blue" title="Выделить выбранные слова голубым">
-              <span class="callout-dot" style="background:#60A5FA;"></span>
-            </button>
-            <button type="button" class="tool-btn" data-inline-hl="inline-marker-pink" title="Выделить выбранные слова розовым">
-              <span class="callout-dot" style="background:#F472B6;"></span>
-            </button>
-          </div>
-
-          <!-- Row 2: Whole-Paragraph Highlighting -->
-          <div class="toolbar-row">
-            <span class="toolbar-heading">
-              Абзац<span> целиком</span>
-            </span>
-            ${PARAGRAPH_HIGHLIGHTS.map(
-              (hl) => `
-              <button type="button" class="tool-btn" data-para-hl="${hl.key}" data-para-badge="${hl.badge}" title="${hl.label}" aria-label="Абзац — ${hl.label}">
-                <span class="callout-dot" style="background:${hl.dot};"></span>
-                <span class="toolbar-full-label">${hl.label}</span>
-                <span class="rail-label">${hl.key === 'amber' ? 'Термин' : hl.label.split(' / ')[0]}</span>
-              </button>
-            `
-            ).join('')}
-          </div>
-        </div>
-
-        <!-- Blocks Canvas -->
-        <div class="editor-blocks" id="editor-canvas">
-          ${blocks.map((b) => renderBlockHtml(b, editingFormulaId)).join('')}
-        </div>
-
-        <div class="editor-footer">
-          <span>IndexedDB автосохранение · Блоков: ${blocks.length}</span>
-          <button type="button" style="color:var(--ios-red); font-size:12.5px; font-weight:500;" id="btn-clear-note">Очистить конспект темы</button>
-        </div>
-      </div>
-    `;
-
+      <div class="nb-float" hidden>${selectionTools()}</div><div class="nb-menu" hidden></div>`;
+    if(draft && writing()) mount.append(draft);
+    if(reference && get('.nb-source')) get('.nb-source').replaceWith(ref||reference);
     updateNoteViewport(mount.closest('#view-root'));
-    mount.querySelectorAll('.editor-toolbar, .toolbar-row').forEach((bar, i) => {
-      if (scrollPositions[i]) bar.scrollTo(...scrollPositions[i]);
-    });
+    mount.querySelectorAll('.editor-toolbar,.toolbar-row').forEach((el,i)=>{if(scroll[i]) el.scrollTo(...scroll[i]);});
+    updateHistory();
+    decorate();
     bindEditorEvents(focusBlockId);
-  };
+  }
 
-  function bindEditorEvents(focusBlockId) {
-    mount.querySelector('#note-outline').onclick = () => openNoteSearch(nav, subject, topic, jumpToBlock);
-    mount.querySelector('#note-search').onclick = () => openNoteSearch(nav);
-    mount.querySelector('#btn-top-ai-prompt').onclick = copyAiNotePrompt;
-    mount.querySelector('#btn-top-ai-paste').onclick = () => openPasteAiNote(true);
 
-    mount.querySelector('#note-img-input')?.addEventListener('change', (e) => {
-      const file = e.target.files?.[0];
-      if (file) insertImageFile(file);
-    });
-
-    // Clipboard image paste anywhere inside editor
-    mount.querySelector('#editor-paste-zone')?.addEventListener('paste', (e) => {
-      const items = e.clipboardData?.items || [];
-      for (const item of items) {
-        if (item.type.startsWith('image/')) {
-          e.preventDefault();
-          const file = item.getAsFile();
-          if (file) insertImageFile(file);
-          return;
+  function decorate() {
+    canvas().querySelectorAll('.ct-scroll').forEach(el=>treeSizes.observe(el));
+    if(!writing()) {
+      canvas().querySelectorAll('[contenteditable]').forEach(x=>x.contentEditable='false');
+      canvas().querySelectorAll('[data-edit-formula]').forEach(x=>x.removeAttribute('data-edit-formula'));
+      const walker=document.createTreeWalker(canvas(),NodeFilter.SHOW_TEXT);
+      const links=[];
+      while(walker.nextNode()) if(walker.currentNode.data.includes('[[')) links.push(walker.currentNode);
+      for(const node of links) {
+        const parts=node.data.split(/(\[\[[^\]]+\]\])/g);
+        node.replaceWith(...parts.map(str=>{
+          if(!str.startsWith('[[')) return str;
+          const link=document.createElement('button');link.className='nb-link';
+          link.dataset.topic=str.slice(2,-2);link.textContent=link.dataset.topic;return link;
+        }));
+      }
+    }
+    for(const wrap of canvas().children) {
+      const b=blocks[+wrap.dataset.index];
+      if(b.type==='image') {
+        if(writing()) wrap.querySelector('figure').insertAdjacentHTML('beforeend',button('annotate','Разметка и распознавание'));
+        if(mode==='review') for(const [x,y,w,h] of b.masks||[]) {
+          const mask=document.createElement('button');
+          mask.className='nb-mask';mask.textContent='?';mask.title='Открыть ответ';
+          mask.style.cssText=`left:${100*x}%;top:${100*y}%;width:${100*w}%;height:${100*h}%`;
+          wrap.querySelector('figure>div').append(mask);
         }
       }
+      if(b.type==='table' && mode==='review') {
+        const cells=wrap.querySelectorAll('.cell-editable');
+        const bar=document.createElement('div');bar.className='nb-row';
+        b.rows[0].forEach((cell,c)=>{
+          const btn=document.createElement('button');btn.className='nb-chip';
+          btn.textContent='Скрыть '+(b.hasHeader && noteText(cell.html) || 'столбец '+(c+1));
+          btn.onclick=()=>{
+            const hide=btn.getAttribute('aria-pressed')!=='true';
+            btn.setAttribute('aria-pressed',String(hide));
+            btn.textContent=(hide?'Показать ':'Скрыть ')+(b.hasHeader && noteText(cell.html) || 'столбец '+(c+1));
+            for(const x of cells) if(+x.dataset.c===c && (!b.hasHeader||+x.dataset.r)) {
+              x.classList.toggle('nb-conceal',hide);x.classList.remove('nb-shown');
+            }
+          };bar.append(btn);
+        });
+        wrap.querySelector('.adv-table-card').prepend(bar);
+      }
+    }
+    if(mode==='review') for(const x of canvas().querySelectorAll('.note-gap,.nb-conceal')){
+      x.tabIndex=0;
+      x.onkeydown=e=>{if(['Enter',' '].includes(e.key)){e.preventDefault();x.click();}};
+    }
+    updateOutline();
+  }
+  function updateOutline() {
+    const box=get('.nb-outline');
+    if(!box) return;
+    box.innerHTML=`<div class="study-heading"><b>План</b>${button('outline','×','Закрыть план')}</div>`+
+      blocks.map((b,i)=>['h1','h2'].includes(b.type)?`<button data-jump="${i}">${escapeHtml(noteText(b.html)||'Без названия')}</button>`:'').join('');
+    highlightHeading();
+  }
+  function highlightHeading(){
+    const box=get('.nb-outline');
+    if(!box) return;
+    const items=[...box.querySelectorAll('[data-jump]')];
+    const current=items.filter(x=>canvas().children[x.dataset.jump].getBoundingClientRect().top<200).at(-1)||items[0];
+    for(const x of items) x.classList.toggle('current',x===current);
+  }
+  function go(t,i=0) {
+    if(!t) return showToast('Тема не найдена в этом предмете');
+    if(t.id===topic.id) return jumpToBlock(i);
+    store.setActiveTopic(subject.id,t.id,true);
+    nav.openSubject(subject.id,'notes',{noteIndex:i});
+  }
+  function jumpToBlock(i) {
+    if(!blocks[i]) return;
+    activeBlockId=blocks[i].id;
+    const parent=blocks.slice(0,i).reverse().find(b=>['h1','h2'].includes(b.type));
+    folded.delete(parent?.id);
+    if(mode==='brief') mode='read';
+    if(blocks[i].type==='spoiler' && mode!=='review') {
+      if(writing()) blocks[i].open=true;
+      else revealed.add(blocks[i].id);
+    }
+    redraw();
+    requestAnimationFrame(()=>{
+      if(!mount.isConnected) return;
+      const el=canvas().children[i];
+      if(!el)return;
+      const offset=mount.closest('#view-root').querySelector('.ios-topbar').offsetHeight+
+        (get('.editor-side')?0:get('.editor-toolbar').offsetHeight)+12;
+      window.scrollBy({top:el.getBoundingClientRect().top-offset,behavior:'instant'});
+      el.classList.add('note-hit');setTimeout(()=>el.classList.remove('note-hit'),1700);
     });
+  }
 
-    mount.querySelectorAll('button.tool-btn').forEach((btn) => {
-      btn.addEventListener('pointerdown', (e) => {
-        if (e.pointerType === 'touch') e.preventDefault();
-      });
-      btn.addEventListener('mousedown', (e) => e.preventDefault());
-    });
-
-    mount.querySelectorAll('[data-cmd]').forEach((btn) => {
-      btn.addEventListener('click', () => {
-        document.execCommand(btn.getAttribute('data-cmd'), false, null);
-        syncActiveDomContent();
-      });
-    });
-
-    mount.querySelectorAll('[data-inline-hl]').forEach((btn) => {
-      btn.addEventListener('click', () => {
-        const cls = btn.getAttribute('data-inline-hl');
-        const sel = window.getSelection();
-        if (!sel || sel.isCollapsed) {
-          showToast('Выделите слово в тексте (для целого абзаца используйте кнопки ниже)');
-          return;
+  function rangeField(r) {
+    const node=r?.commonAncestorContainer;
+    const el=(node?.nodeType===1?node:node?.parentElement)?.closest(fields);
+    return el && canvas().contains(el)?el:null;
+  }
+  function rememberSelection() {
+    if(!mount.isConnected || !writing()) return;
+    const sel=getSelection(), bar=get('.nb-float');
+    const r=sel.rangeCount && sel.getRangeAt(0);
+    if(!r || !rangeField(r)) {bar.hidden=true;return;}
+    savedRange=r.cloneRange();
+    bar.hidden=r.collapsed || !r.toString().trim();
+    if(!bar.hidden) position(bar,r.getBoundingClientRect());
+  }
+  function position(el,rect) {
+    const vp=window.visualViewport;
+    const top=(vp?.offsetTop||0)+6;
+    el.style.left=Math.max(6,Math.min(innerWidth-el.offsetWidth-6,rect.left))+'px';
+    const bottom=top+(vp?.height||innerHeight)-12;
+    const below=rect.bottom+6;
+    const above=rect.top-el.offsetHeight-9;
+    el.style.top=Math.max(top,Math.min(bottom-el.offsetHeight,above>=top?above:below))+'px';
+  }
+  function restoreRange(range=savedRange) {
+    const field=rangeField(range);
+    if(!field) return false;
+    field.focus({preventScroll:true});
+    const sel=getSelection();sel.removeAllRanges();sel.addRange(range);
+    return true;
+  }
+  function format(key) {
+    const r=savedRange,field=rangeField(r);
+    if(!field || (r.collapsed && !['bold','italic','underline'].includes(key))) return showToast('Выделите текст в одном абзаце или ячейке');
+    restoreRange(r);
+    if(['bold','italic','underline'].includes(key)) document.execCommand(key);
+    else {
+      const wrapper=document.createElement('span');
+      wrapper.className=key==='gap'?'note-gap':'inline-marker-'+key.slice(5);
+      const fragment=r.extractContents();
+      wrapper.append(fragment);
+      const replacement=key==='erase'?document.createTextNode(wrapper.textContent):wrapper;
+      // Split formatting ancestors so that erasing part of a mark really removes its style.
+      if(key==='erase' || key.startsWith('mark-')) {
+        const end=document.createRange();end.selectNodeContents(field);end.setStart(r.startContainer,r.startOffset);
+        const tail=end.extractContents();
+        field.append(replacement,tail);
+      } else r.insertNode(replacement);
+      r.setStartAfter(replacement);r.collapse(true);restoreRange(r);
+    }
+    syncActiveDomContent();persistSilent();get('.nb-float').hidden=true;
+  }
+  function assistant(image) {
+    const range=!image && savedRange?.cloneRange();
+    const selected=range && rangeField(range) && !range.collapsed;
+    const target=selected?blocks[+rangeField(range).closest('.nb-block').dataset.index]:active();
+    const source=image?'':selected?range.toString():blocks.map(blockText).filter(Boolean).join('\n\n');
+    openNoteAssistant({subject,topic,image,source,canReplace:!!selected,apply(items,replace) {
+      if(!mount.isConnected || !blocks.includes(target)) throw Error('Откройте конспект заново.');
+      activeBlockId=target.id;
+      if(replace) {
+        const field=rangeField(range);
+        if(!field) throw Error('Выделение изменилось. Вставьте результат ниже.');
+        if(items.length===1 && items[0].type==='p') {
+          range.deleteContents();range.insertNode(range.createContextualFragment(items[0].html));
+          syncActiveDomContent();commit(target.id);return;
         }
-        document.execCommand(
-          'insertHTML',
-          false,
-          `<span class="${cls}">${escapeHtml(sel.toString())}</span>`
-        );
-        syncActiveDomContent();
+        if(!['p','h2'].includes(target.type)) throw Error('Для нескольких блоков выберите «Вставить ниже».');
+        const before=document.createRange(),after=document.createRange(),tmp=document.createElement('div');
+        before.selectNodeContents(field);after.selectNodeContents(field);
+        before.setEnd(range.startContainer,range.startOffset);after.setStart(range.endContainer,range.endOffset);
+        const html=r=>{tmp.replaceChildren(r.cloneContents());return tmp.innerHTML;};
+        const left=html(before),right=html(after);
+        blocks.splice(index(),1,...(noteText(left)||target.comments?.length?[{...target,html:left}]:[]),...items,
+          ...(noteText(right)?[{type:'p',id:uid('blk'),html:right}]:[]));
+        activeBlockId=items[0].id;commit(activeBlockId);
+      } else insert(items);
+    }});
+  }
+  function chooseText(key) {
+    const r=savedRange?.cloneRange();
+    const symbols='→ ← ↔ ⇒ ⇔ ↑ ↓ ≠ ≈ ≥ ≤ ± × ÷ √ ∞ ∈ ∉ ⊂ ∩ ∪ Δ π α β γ ° ² ³ ½ №'.split(' ');
+    const choices=key==='link'?subject.topics.map(t=>t.title):symbols;
+    notebookDialog(key==='link'?'Ссылка на тему':'Символы',`<div class="nb-row">${choices.map((x,i)=>`<button class="nb-chip" data-pick="${i}">${escapeHtml(x)}</button>`).join('')}</div>`,(sheet,close)=>{
+      sheet.querySelectorAll('[data-pick]').forEach(btn=>btn.onclick=()=>{
+        close();
+        const value=choices[btn.dataset.pick],str=key==='link'?'[['+value+']]':value;
+        if(!restoreRange(r)) return insert([{id:uid('blk'),type:'p',html:escapeHtml(str)}]);
+        document.execCommand('insertText',false,str);syncActiveDomContent();persistSilent();
       });
     });
+  }
+  function addComment() {
+    const b=active(),quote=savedRange?.toString()||blockText(b).slice(0,100);
+    notebookDialog('Заметка на полях',`<small>${escapeHtml(quote)}</small><textarea rows="3" class="ege-input" placeholder="Что нужно уточнить?"></textarea>
+      <button class="btn btn-primary" data-save>Добавить</button>`,(sheet,close)=>{
+        sheet.querySelector('textarea').focus();
+        sheet.querySelector('[data-save]').onclick=()=>{
+          const text=sheet.querySelector('textarea').value.trim();if(!text) return;
+          (b.comments??=[]).push({text,quote});close();commit();
+        };
+      });
+  }
 
-    mount.querySelectorAll('[data-para-hl]').forEach((btn) => {
-      btn.addEventListener('click', () => {
-        const targetId = activeBlockId || blocks.find((b) => b.type === 'p' || b.type === 'h2')?.id;
-        const blk = blocks.find((b) => b.id === targetId);
-        if (!blk || ['table', 'formula', 'image', 'spoiler'].includes(blk.type)) {
-          showToast('Поставьте курсор в обычный текстовый абзац для выделения');
-          return;
+
+  function sourcePanel() {
+    if(reference){reference=null;redraw();return;}
+    const input=document.createElement('input');input.type='file';input.accept='image/*,application/pdf';
+    input.onchange=()=>{
+      const file=input.files[0];if(!file) return;
+      reference=document.createElement('aside');reference.className='nb-source';
+      const url=URL.createObjectURL(file);
+      const media=document.createElement(file.type==='application/pdf'?'iframe':'img');
+      media.src=url;media.title=file.name;
+      reference.innerHTML=`<div class="study-heading"><b>Источник</b>${button('source','×','Убрать источник')}</div>`;
+      reference.append(media);redraw();
+      const observer=new MutationObserver(()=>{
+        if(!reference?.isConnected || media.parentNode!==reference){URL.revokeObjectURL(url);observer.disconnect();}
+      });
+      observer.observe(document.getElementById('app'),{childList:true,subtree:true});
+    };
+    input.click();
+  }
+  function showInsert(query='') {
+    const menu=get('.nb-menu');
+    const choices=Object.entries(notebookTools).filter(([,label])=>label.toLowerCase().includes(query.toLowerCase()));
+    menu.innerHTML=choices.map(([k,label])=>button(k,label)).join('');
+    menu.hidden=!choices.length;
+    if(menu.hidden)return;
+    menu.firstElementChild.classList.add('current');
+    const rect=slash && savedRange?.getBoundingClientRect() || get('[data-tool="insert"]').getBoundingClientRect();
+    position(menu,rect);
+  }
+  function runTool(key) {
+    get('.nb-menu').hidden=true;
+    if(key==='chronology') return startChronology(insert);
+    if(slash && Object.hasOwn(notebookTools,key)) {
+      const field=rangeField(savedRange);
+      if(field && field.textContent.startsWith('/')) {
+        field.replaceChildren();active().html='';placeCaretAtEnd(field);savedRange=getSelection().getRangeAt(0).cloneRange();
+      }
+    } else slash=null;
+    const b=active();
+    switch(key) {
+      case 'outline':
+        if(innerWidth<960) return openNoteSearch(nav,subject,topic,jumpToBlock);
+        outline=!outline;redraw();return;
+      case 'search':return openNoteSearch(nav);
+      case 'collection':return noteCollection(subject,topic,settings,go);
+      case 'print':return printNote();
+      case 'insert':return showInsert();
+      case 'copy':return copyAiNotePrompt();
+      case 'paste':return openPasteAiNote(true);
+      case 'assistant':return assistant();
+      case 'comment':return addComment();
+      case 'undo':return undo();
+      case 'redo':return undo(true);
+      case 'settings':return editNotebookSettings(settings,()=>{settings=notebookSettings();redraw();});
+      case 'image':return get('#note-img-input').click();
+      case 'source':return sourcePanel();
+      case 'scratch':return scratchPanel()?scratchPanel().remove():notebookScratch(mount,topic,insert);
+      case 'template':return noteTemplates(blocks,insert);
+      case 'symbol':case 'link':slash=null;return chooseText(key);
+      case 'annotate':return editNoteImage(canvas().children[index()].querySelector('img'),b,
+        data=>{Object.assign(b,data);commit();},assistant);
+    }
+    if(key.startsWith('hl-')) {
+      if(!['p','check','h2'].includes(b?.type)) return showToast('Поставьте курсор в абзац');
+      const hl=PARAGRAPH_HIGHLIGHTS.find(h=>h.key===key.slice(3));
+      b.highlight=hl.key;b.label=hl.badge;commit(b.id);return;
+    }
+    if(!Object.hasOwn(notebookTools,key)) return format(key);
+    if(['ol','ul'].includes(key) && b?.type==='p' && !slash) {
+      b.list=b.list===key?'':key;b.indent=0;commit(b.id);return;
+    }
+    let item=createStudyBlock(key)||{type:key,id:uid('blk'),html:''};
+    if(key==='table') item=createDefaultTableBlock();
+    if(key==='spoiler') Object.assign(item,{title:'',open:true});
+    if(key==='formula'){item.latex='';editingFormulaId=item.id;}
+    insert([item]);
+  }
+
+  async function printNote() {
+    const copy=canvas().cloneNode(true);
+    copy.id='nb-print';copy.classList.add('nb-read');
+    copy.style.cssText=get('.editor-shell').style.cssText;
+    copy.querySelectorAll('button:not(.nb-link),.adv-table-bar,.nb-grid .nb-row .nb-chip,input,.formula-card [data-insert-tex]').forEach(x=>x.remove());
+    copy.querySelectorAll('[contenteditable]').forEach(x=>x.contentEditable='false');
+    const urls=[];
+    try {
+      for(const img of copy.querySelectorAll('img[data-media]')) {
+        const blob=await store.getImage(img.dataset.media);
+        if(!blob) throw Error('Одно из изображений недоступно.');
+        img.src=URL.createObjectURL(blob);urls.push(img.src);
+      }
+      // Measure before print styles hide the live canvas.
+      for(const chart of copy.querySelectorAll('.ct-map')) {
+        const live=canvas().querySelector('[data-index="'+chart.closest('.nb-block').dataset.index+'"] .ct-map');
+        if(live?.offsetWidth) {
+          chart.style.width=live.offsetWidth+'px';
+          chart.style.zoom=Math.min(1,670/live.offsetWidth,925/live.offsetHeight);
         }
-        syncActiveDomContent();
-        blk.highlight = btn.getAttribute('data-para-hl');
-        blk.label = btn.getAttribute('data-para-badge');
-        persistSilent();
-        redraw(blk.id);
-      });
-    });
+      }
+      document.body.append(copy);
+      await Promise.all([...copy.querySelectorAll('img')].map(img=>img.decode()));
+      window.print();
+    } catch(e) {showToast(e.message);}
+    finally {copy.remove();urls.forEach(url=>URL.revokeObjectURL(url));}
+  }
 
-    // Add blocks (h2, p, check, spoiler, formula, table)
-    mount.querySelectorAll('[data-add-block]').forEach((btn) => {
-      btn.addEventListener('click', () => {
-        syncActiveDomContent();
-        const btype = btn.getAttribute('data-add-block');
-        let newBlk;
-        if (btype === 'table') {
-          newBlk = createDefaultTableBlock();
-        } else if (btype === 'check') {
-          newBlk = { id: uid('blk'), type: 'check', checked: false, html: '' };
-        } else if (btype === 'spoiler') {
-          newBlk = {
-            id: uid('sp'),
-            type: 'spoiler',
-            open: true,
-            title: 'Вопрос или термин для самопроверки',
-            html: ''
-          };
-        } else if (btype === 'formula') {
-          const fid = uid('frm');
-          newBlk = { id: fid, type: 'formula', latex: '\\frac{a}{b} = c' };
-          editingFormulaId = fid;
-        } else {
-          newBlk = { id: uid('blk'), type: btype, highlight: '', label: '', html: '' };
-        }
-
-        const curIdx = blocks.findIndex((b) => b.id === activeBlockId);
-        if (curIdx >= 0) blocks.splice(curIdx + 1, 0, newBlk);
-        else blocks.push(newBlk);
-
-        activeBlockId = newBlk.id;
-        persistSilent();
-        redraw(newBlk.id);
-      });
-    });
-
-    // Editable text blocks
-    mount.querySelectorAll('.note-editable').forEach((ed) => {
-      const bid = ed.getAttribute('data-bid');
-      const field = ed.getAttribute('data-field') || 'html';
-
-      ed.addEventListener('focus', () => {
-        activeBlockId = bid;
-        activeCellCoords = null;
-      });
-
-      ed.addEventListener('input', () => {
-        const blk = blocks.find((b) => b.id === bid);
-        if (!blk) return;
-        if (field === 'title' || field === 'caption') {
-          blk[field] = ed.textContent;
-        } else {
-          blk.html = ed.innerHTML;
-        }
-        persistSilent();
-      });
-
-      ed.addEventListener('keydown', (e) => {
-        if (field !== 'html') return;
-        const curBlk = blocks.find((b) => b.id === bid);
-        if (curBlk?.type === 'spoiler') return; // Allow multiline inside spoiler body
-
-        if (e.key === 'Enter' && !e.shiftKey) {
-          e.preventDefault();
-          syncActiveDomContent();
-          const curIdx = blocks.findIndex((b) => b.id === bid);
-          const nextType = curBlk?.type === 'check' ? 'check' : 'p';
-          const created = {
-            id: uid('blk'),
-            type: nextType,
-            checked: false,
-            highlight: '',
-            label: '',
-            html: ''
-          };
-          blocks.splice(curIdx + 1, 0, created);
-          activeBlockId = created.id;
-          persistSilent();
-          redraw(created.id);
-        } else if (e.key === 'Backspace' && ed.textContent.trim() === '' && blocks.length > 1) {
-          const curIdx = blocks.findIndex((b) => b.id === bid);
-          if (curIdx > 0) {
-            e.preventDefault();
-            const prevId = blocks[curIdx - 1].id;
-            blocks.splice(curIdx, 1);
-            activeBlockId = prevId;
-            persistSilent();
-            redraw(prevId);
+  function moveDialog(i) {
+    const end=sectionEnd(blocks,i);
+    notebookDialog(blocks[i].type==='h2'?'Переместить раздел':'Переместить блок',
+      `<div class="nb-row">${i?'<button class="btn btn-soft" data-step="-1">↑ Выше</button>':''}
+      ${end<blocks.length?'<button class="btn btn-soft" data-step="1">↓ Ниже</button>':''}</div>
+      <small>Или вставить перед блоком</small><div class="study-list">${blocks.map((b,j)=>j>=i && j<=end?'':`<button class="note-result" data-before="${j}">${j+1}. ${escapeHtml(blockText(b).slice(0,70)||notebookTools[b.type]||'Блок')}</button>`).join('')}
+      <button class="note-result" data-before="${blocks.length}">В конец</button></div>`,(sheet,close)=>{
+        sheet.querySelectorAll('[data-step],[data-before]').forEach(btn=>btn.onclick=()=>{
+          let dest=+btn.dataset.before;
+          if(btn.dataset.step==='1') dest=sectionEnd(blocks,end);
+          if(btn.dataset.step==='-1') {
+            dest=i-1;
+            if(blocks[i].type==='h2') while(dest>0 && !['h2','h1'].includes(blocks[dest].type)) dest--;
           }
+          close();if(moveNoteBlocks(blocks,i,dest)) commit();
+        });
+      });
+  }
+  function click(e) {
+    const target=e.target;
+    const modeBtn=target.closest('[data-mode]');
+    if(modeBtn){
+      mode=modeBtn.dataset.mode;revealed.clear();hiddenColumns.clear();editingFormulaId=null;
+      if(!writing()) reference=null;
+      redraw();return;
+    }
+    const wrap=target.closest('.nb-block'),i=Number(wrap?.dataset.index),b=blocks[i];
+    if(b)activeBlockId=b.id;
+    const tool=target.closest('[data-tool]');
+    if(tool)return runTool(tool.dataset.tool);
+    const jump=target.closest('[data-jump]');
+    if(jump)return jumpToBlock(+jump.dataset.jump);
+    if(!b)return;
+    const fold=target.closest('[data-fold]');
+    if(fold){if(folded.has(b.id)) folded.delete(b.id);else folded.add(b.id);redraw();return;}
+    if(target.closest('[data-topic]')) return go(subject.topics.find(t=>t.title===target.closest('[data-topic]').dataset.topic));
+    if(mode==='review'){
+      const gap=target.closest('.note-gap,.nb-conceal');
+      if(gap) {gap.classList.toggle('nb-shown');return;}
+      if(target.matches('.nb-mask')) return target.remove();
+    }
+    if(target.closest('[data-toggle-spoiler]')){
+      if(!writing()){if(revealed.has(b.id))revealed.delete(b.id);else revealed.add(b.id);}
+      else {b.open=!b.open;persistSilent();}
+      redraw();return;
+    }
+    const tree=target.closest('[data-tree]');
+    if(tree && b.type==='chronology') {
+      const action=tree.dataset.tree;
+      if(action==='fit') {
+        if(fittedTrees.has(b.id))fittedTrees.delete(b.id);
+        else fittedTrees.add(b.id);
+        watchChronologySize(wrap.querySelector('.ct-scroll'),fittedTrees.has(b.id));
+        return;
+      }
+      if(action==='switch' && mode==='review') {
+        hiddenColumns.set(b.id,!hiddenColumns.get(b.id));redraw();return;
+      }
+      if(writing())openChronologyNode(b,action,+tree.dataset.node,selected=>{
+        commit();
+        const node=canvas().children[i]?.querySelector('[data-position="'+selected+'"]');
+        if(node) {
+          node.scrollIntoView({block:'nearest',inline:'center'});
+          node.classList.add('note-hit');
+          setTimeout(()=>node.classList.remove('note-hit'),1200);
         }
       });
-    });
+      return;
+    }
+    const grid=target.closest('[data-grid]');
+    if(grid){
+      const {grid:op,row}=grid.dataset;
+      if(op==='alternate'){hiddenColumns.set(b.id,hiddenColumns.get(b.id)===1?0:1);redraw();return;}
+      if(writing()){updateStudyBlock(b,op,+row);commit();}return;
+    }
+    if(!writing())return;
+    if(target.closest('[data-move]'))return moveDialog(i);
+    if(target.closest('[data-comment]')){b.comments.splice(+target.closest('[data-comment]').dataset.comment,1);commit();return;}
+    if(target.closest('[data-del-block]')){
+      if(blocks.length<=1)return showToast('Оставьте хотя бы один блок');
+      blocks.splice(i,1);activeBlockId=blocks[Math.max(0,i-1)].id;commit();return;
+    }
+    if(target.closest('[data-toggle-check]')){b.checked=!b.checked;commit();}
+  }
 
-    // Spoiler toggle open/collapse
-    mount.querySelectorAll('[data-toggle-spoiler]').forEach((btn) => {
-      btn.addEventListener('click', () => {
-        syncActiveDomContent();
-        const bid = btn.getAttribute('data-toggle-spoiler');
-        const blk = blocks.find((b) => b.id === bid);
-        if (blk) {
-          blk.open = !blk.open;
-          persistSilent();
-          redraw();
-        }
+  function keydown(e) {
+    if(!writing() || e.isComposing || e.target.closest('.nb-scratch')) return;
+    if(e.target.matches('.ct-label') && ['Enter',' '].includes(e.key)) {
+      e.preventDefault();e.target.click();return;
+    }
+    if((e.ctrlKey||e.metaKey) && ['KeyZ','KeyY'].includes(e.code)){
+      e.preventDefault();undo(e.shiftKey||e.code==='KeyY');return;
+    }
+    const menu=get('.nb-menu');
+    if(!menu.hidden) {
+      const current=menu.querySelector('.current');
+      if(e.key==='Escape'){menu.hidden=true;slash=null;e.preventDefault();return;}
+      if(['ArrowDown','ArrowUp','Enter'].includes(e.key)) {
+        e.preventDefault();
+        if(e.key==='Enter')return current.click();
+        const next=e.key==='ArrowDown'?current.nextElementSibling||menu.firstElementChild:current.previousElementSibling||menu.lastElementChild;
+        current.classList.remove('current');next.classList.add('current');next.scrollIntoView({block:'nearest'});return;
+      }
+    }
+    const field=e.target.closest('.note-editable[data-field="html"]'), b=active();
+    if(!field || !b || b.type==='spoiler')return;
+    if(e.key==='Tab' && b.list) {
+      e.preventDefault();b.indent=Math.max(0,Math.min(5,(b.indent||0)+(e.shiftKey?-1:1)));commit(b.id);return;
+    }
+    if(e.key==='Enter' && !e.shiftKey) {
+      e.preventDefault();
+      if((b.list||b.type==='check') && !field.textContent.trim()){
+        b.list='';b.type='p';b.indent=0;commit(b.id);return;
+      }
+      const r=getSelection().getRangeAt(0);
+      if(rangeField(r)!==field)return;
+      r.deleteContents();
+      const tail=document.createRange();tail.selectNodeContents(field);tail.setStart(r.startContainer,r.startOffset);
+      const temp=document.createElement('div');temp.append(tail.extractContents());
+      b.html=field.innerHTML;
+      const item={id:uid('blk'),type:b.type==='check'?'check':'p',html:temp.innerHTML,list:b.list,indent:b.indent};
+      folded.delete(b.id);blocks.splice(index()+1,0,item);activeBlockId=item.id;commit(item.id);
+      const next=get('.note-editable[data-bid="'+item.id+'"]');
+      if(next)getSelection().collapse(next,0);
+    } else if(e.key==='Backspace' && !field.textContent && index()>0) {
+      e.preventDefault();
+      const i=index();blocks.splice(i,1);activeBlockId=blocks[i-1].id;commit(activeBlockId);
+    }
+  }
+
+
+  function bindEditorEvents(focusBlockId) {
+    mount.onclick=click;mount.onkeydown=keydown;
+    mount.onmousedown=e=>{if(e.target.closest('[data-tool]'))e.preventDefault();};
+    mount.onpointerdown=e=>{
+      if(!e.target.closest('.nb-menu,[data-tool="insert"]')){get('.nb-menu').hidden=true;slash=null;}
+      if(e.target.closest('.nb-float')) e.preventDefault();
+    };
+    if(!writing())return;
+    get('#note-img-input').onchange=e=>insertImageFile(e.target.files?.[0]);
+    get('#btn-clear-note').onclick=()=>{
+      if(confirm('Удалить весь конспект этой темы?'))store.clearTopicNote(topic.id);
+    };
+    const area=canvas();
+    area.onpaste=e=>{
+      const image=[...e.clipboardData.items].find(x=>x.type.startsWith('image/'));
+      if(image){e.preventDefault();insertImageFile(image.getAsFile());return;}
+      if(e.target.closest('[contenteditable]')){
+        e.preventDefault();
+        const html=e.clipboardData.getData('text/html');
+        if(html && e.target.closest(fields)) document.execCommand('insertHTML',false,cleanNoteHtml(html));
+        else document.execCommand('insertText',false,e.clipboardData.getData('text/plain'));
+      }
+    };
+    area.ondragstart=e=>{
+      const handle=e.target.closest('[data-move]');
+      if(!handle)return;
+      dragIndex=+handle.dataset.move;
+      e.dataTransfer.setData('text/plain',String(dragIndex));
+      e.dataTransfer.effectAllowed='move';
+    };
+    const clearDrop=()=>area.querySelectorAll('.drop-before,.drop-after').forEach(x=>x.classList.remove('drop-before','drop-after'));
+    area.ondragover=e=>{
+      if(dragIndex<0)return;
+      e.preventDefault();clearDrop();
+      const el=e.target.closest('.nb-block');
+      if(el)el.classList.add(e.clientY<el.getBoundingClientRect().top+el.offsetHeight/2?'drop-before':'drop-after');
+    };
+    area.ondragend=()=>{clearDrop();dragIndex=-1;};
+    area.ondrop=e=>{
+      if(dragIndex<0)return;
+      e.preventDefault();
+      const el=e.target.closest('.nb-block');
+      const dest=el?+el.dataset.index+Number(el.classList.contains('drop-after')):blocks.length;
+      const from=dragIndex;area.ondragend();if(moveNoteBlocks(blocks,from,dest))commit();
+    };
+    area.addEventListener('focusin',e=>{
+      const el=e.target.closest('[data-bid],[data-tbid],[data-formula-input]');
+      if(!el)return;
+      const d=el.dataset;activeBlockId=d.bid||d.tbid||d.formulaInput;
+      activeCellCoords=el.matches('.cell-editable')?{blockId:d.tbid,r:+d.r,c:+d.c}:null;
+    });
+    // Keep focus on the same row while typing. Sort when leaving the timeline.
+    area.addEventListener('focusout',e=>{
+      const grid=e.target.closest('.nb-timeline');
+      if(!grid || grid.contains(e.relatedTarget)) return;
+      const b=blocks.find(item=>item.id===e.target.dataset.tbid);
+      if(b?.type!=='timeline' || grid.querySelectorAll('.nb-grid-row').length!==b.rows.length)return;
+      const old=b.rows.slice();
+      updateStudyBlock(b,'sort');
+      if(b.rows.every((row,i)=>row===old[i]))return;
+      const nodes=grid.querySelectorAll('.nb-grid-row');
+      b.rows.forEach((row,i)=>{
+        const el=nodes[old.indexOf(row)];
+        el.querySelectorAll('[data-r]').forEach(x=>x.dataset.r=i);
+        el.querySelectorAll('[data-row]').forEach(x=>x.dataset.row=i);
+        grid.append(el);
       });
+      persistSilent();
     });
-
+    area.oninput=e=>{
+      const el=e.target;
+      if(!el.matches('[contenteditable]'))return;
+      activeBlockId=el.dataset.bid||el.dataset.tbid;
+      const b=active();
+      if(!b)return;
+      if(el.matches('.cell-editable')) b.rows[+el.dataset.r][+el.dataset.c].html=el.innerHTML;
+      else if(el.dataset.field==='html')b.html=el.innerHTML;
+      else b[el.dataset.field]=el.textContent;
+      persistSilent(b.id+':'+el.dataset.field+':'+el.dataset.r+':'+el.dataset.c);
+      if(['h1','h2'].includes(b.type))updateOutline();
+      if(b.type==='p' && /^\/[а-яёa-z]*$/i.test(el.textContent)) {
+        rememberSelection();slash=b.id;showInsert(el.textContent.slice(1));
+      }else {slash=null;get('.nb-menu').hidden=true;}
+    };
     // Formula edit/done/input/snippets
     mount.querySelectorAll('[data-edit-formula]').forEach((el) => {
       el.addEventListener('click', () => {
@@ -418,7 +780,7 @@ export function renderTopicNotesEditor(mount, subject, topic, nav, noteIndex) {
           blk.latex = inp.value;
           const prev = mount.querySelector(`[data-formula-preview="${bid}"]`);
           if (prev) prev.innerHTML = latexToMathML(blk.latex, true);
-          persistSilent();
+          persistSilent(bid);
         }
       });
     });
@@ -436,56 +798,6 @@ export function renderTopicNotesEditor(mount, subject, topic, nav, noteIndex) {
           if (prev) prev.innerHTML = latexToMathML(blk.latex, true);
           persistSilent();
           inp.focus();
-        }
-      });
-    });
-
-    // Checklist toggle
-    mount.querySelectorAll('[data-toggle-check]').forEach((btn) => {
-      btn.addEventListener('click', () => {
-        syncActiveDomContent();
-        const bid = btn.getAttribute('data-toggle-check');
-        const blk = blocks.find((b) => b.id === bid);
-        if (blk) {
-          blk.checked = !blk.checked;
-          persistSilent();
-          redraw();
-        }
-      });
-    });
-
-    // Delete block
-    mount.querySelectorAll('[data-del-block]').forEach((btn) => {
-      btn.addEventListener('click', (e) => {
-        e.stopPropagation();
-        if (blocks.length <= 1) {
-          showToast('В конспекте должен остаться хотя бы один блок');
-          return;
-        }
-        syncActiveDomContent();
-        const bid = btn.getAttribute('data-del-block');
-        blocks = blocks.filter((b) => b.id !== bid);
-        persistSilent();
-        redraw();
-      });
-    });
-
-    // Table interactions
-    mount.querySelectorAll('.cell-editable').forEach((cellEl) => {
-      const bid = cellEl.getAttribute('data-tbid');
-      const r = Number(cellEl.getAttribute('data-r'));
-      const c = Number(cellEl.getAttribute('data-c'));
-
-      cellEl.addEventListener('focus', () => {
-        activeBlockId = bid;
-        activeCellCoords = { blockId: bid, r, c };
-      });
-
-      cellEl.addEventListener('input', () => {
-        const tbl = blocks.find((b) => b.id === bid);
-        if (tbl?.rows?.[r]?.[c]) {
-          tbl.rows[r][c].html = cellEl.innerHTML;
-          persistSilent();
         }
       });
     });
@@ -529,16 +841,12 @@ export function renderTopicNotesEditor(mount, subject, topic, nav, noteIndex) {
       });
     });
 
-    mount.querySelector('#btn-clear-note')?.addEventListener('click', () => {
-      store.clearTopicNote(topic.id);
-      showToast('Конспект темы очищен');
-    });
-
     if (focusBlockId) {
       const targetEl =
         mount.querySelector(`.note-editable[data-bid="${focusBlockId}"][data-field="html"]`) ||
         mount.querySelector(`.note-editable[data-bid="${focusBlockId}"]`) ||
-        mount.querySelector(`[data-formula-input="${focusBlockId}"]`);
+        mount.querySelector(`[data-formula-input="${focusBlockId}"]`) ||
+        mount.querySelector(`.cell-editable[data-tbid="${focusBlockId}"]`);
       if (targetEl) {
         targetEl.focus();
         if (targetEl.isContentEditable) placeCaretAtEnd(targetEl);
@@ -547,6 +855,7 @@ export function renderTopicNotesEditor(mount, subject, topic, nav, noteIndex) {
   }
 
   function syncActiveDomContent() {
+    if(!writing()) return;
     mount.querySelectorAll('.note-editable').forEach((ed) => {
       const bid = ed.getAttribute('data-bid');
       const field = ed.getAttribute('data-field') || 'html';
@@ -564,29 +873,23 @@ export function renderTopicNotesEditor(mount, subject, topic, nav, noteIndex) {
     });
   }
 
-  function jumpToBlock(index) {
-    const block = blocks[index];
-    if (!block) return;
-    activeBlockId = block.id;
-    if (block.type === 'spoiler' && !block.open) {
-      block.open = true;
-      redraw();
-    }
-    requestAnimationFrame(() => {
-      if (!mount.isConnected) return;
-      const target = mount.querySelector('#editor-canvas')?.children[index];
-      if (!target) return;
-      const tools = mount.querySelector('.editor-toolbar');
-      const top = mount.closest('#view-root').querySelector('.ios-topbar').getBoundingClientRect().bottom;
-      const inset = top + (tools.closest('.editor-side') ? 0 : tools.offsetHeight) + 12;
-      window.scrollBy({top:target.getBoundingClientRect().top - inset, behavior:'instant'});
-      target.classList.add('note-hit');
-      setTimeout(() => target.classList.remove('note-hit'), 1800);
-    });
-  }
 
+  const controller=new AbortController();
+  const observer=new MutationObserver(()=>{
+    if(!mount.isConnected){treeSizes.disconnect();controller.abort();observer.disconnect();}
+  });
+  observer.observe(document.getElementById('app'),{childList:true,subtree:true});
+  document.addEventListener('selectionchange',rememberSelection,{signal:controller.signal});
+  document.addEventListener('keydown',e=>{
+    if(e.target===document.body && !document.querySelector('#active-modal-sheet'))keydown(e);
+  },{signal:controller.signal});
+  window.addEventListener('scroll',()=>{
+    if(!mount.isConnected)return;
+    get('.nb-float').hidden=true;
+    highlightHeading();
+  },{signal:controller.signal,passive:true});
   redraw();
-  if (Number.isInteger(noteIndex)) jumpToBlock(noteIndex);
+  if(Number.isInteger(noteIndex)) jumpToBlock(noteIndex);
 }
 
 function renderBlockHtml(b, editingFormulaId) {
@@ -849,12 +1152,17 @@ function buildAiNotePrompt(subject, topic) {
       [ { "html": "Главный признак", "tint": "" }, { "html": "...", "tint": "blue" }, { "html": "...", "tint": "green" } ]
     ]
   },
+  { "type": "timeline", "rows": [["Дата", "Событие"], ["Дата", "Событие"]] },
+  { "type": "chain", "rows": [["Причина"], ["Следствие"], ["Вторая ветвь"]], "levels": [0, 1, 1] },
+  { "type": "columns", "rows": [["Левая колонка", "Правая колонка"]] },
   { "type": "spoiler", "title": "Проверь себя: вопрос по теме?", "html": "Точный ответ под спойлером" },
   { "type": "check", "checked": false, "html": "Что обязательно выучить по теме" }
 ]
 
 Допустимые highlight у абзаца "p": "" (обычный), "amber" (определение), "blue" (правило), "rose" (ловушка/важно), "green" (пример/аргумент), "gray" (врезка).
 Допустимые tint у ячеек таблицы: "", "green", "yellow", "rose", "blue".
+Для разветвлённой хронологии можно использовать ещё один тип блока. ${chronologyPrompt}
+Используй только подходящие к теме блоки. В timeline пиши даты в хронологическом порядке без шапки. Для самопроверки оберни несколько ключевых слов в <span class='note-gap'>...</span>. Маркеры: ${notebookSettings().markers.map(([k,label])=>'inline-marker-'+k+' — '+label).join(', ')}.
 ВАЖНО для валидности JSON: внутри полей "html" используй русские кавычки «...» или одинарные '...' в HTML-атрибутах (например <span class='inline-marker-yellow'>...</span>), не забывай запятые между объектами массива.
 Исходный материал (если пусто — составь эталонный конспект по кодификатору ЕГЭ):
 [ВСТАВЬ СЮДА ТЕКСТ ИЛИ ОСТАВЬ ПУСТЫМ]`;

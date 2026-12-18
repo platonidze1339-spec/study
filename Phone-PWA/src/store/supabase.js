@@ -460,8 +460,8 @@ export function requestStudyModels() {
   return sendStudyRequest({action:'models'}, AbortSignal.timeout(15000));
 }
 
-export function requestStudyAI(prompt, signal) {
-  return sendStudyRequest({prompt, ...getStudyModel()}, signal).then(data => data.content);
+export function requestStudyAI(prompt, signal, image) {
+  return sendStudyRequest({prompt, image, ...getStudyModel()}, signal).then(data => data.content);
 }
 
 async function sendStudyRequest(body, signal) {

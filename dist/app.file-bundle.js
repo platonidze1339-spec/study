@@ -501,6 +501,228 @@ function getTodayWeekdayIndex(date = new Date()) {
 }
 
 
+// --- src\utils\chronology.js ---
+
+const chronologyPrompt = '{"type":"chronology","title":"Название схемы","nodes":[{"name":"Начало","dates":"Годы","parent":null},{"name":"Первая ветвь","dates":"Годы","parent":0},{"name":"Вторая ветвь","dates":"Годы","parent":0}]}. У каждой записи name и dates — строки, parent — индекс предшественника в nodes с нуля. Только у первой записи parent равен null. Для общей рамки укажи одинаковую строку period у входящих в неё записей. Сохрани ветвление и все даты.';
+function normalizeChronology(raw) {
+  if (!Array.isArray(raw?.nodes) || !raw.nodes.length || raw.nodes.length > 500) return null;
+  const nodes = [];
+  for (const [i,n] of raw.nodes.entries()) {
+    if (typeof n?.name !== 'string' || !n.name.trim() ||
+        (i === 0 ? n.parent !== null : !Number.isInteger(n.parent) || n.parent < 0 || n.parent >= i)) return null;
+    nodes.push({name:n.name.trim(), dates:String(n.dates ?? '').trim(),
+      parent:n.parent, period:typeof n.period === 'string' ? n.period.trim() : ''});
+  }
+  return {id:uid('tree'),type:'chronology',title:String(raw.title || 'Хронологическое дерево'),nodes};
+}
+
+// Transcription of the study sheet, including the dates used on it.
+function chronologyExample() {
+  const war = 'Династическая война за власть';
+  const lines = [
+    ['Даниил Александрович','1276–1303',null],
+    ['Юрий','1303–1325',0], ['Иван I Калита','1325–1340',0],
+    ['Семён Гордый','1340–1353',2], ['Иван II Красный','1353–1359',2],
+    ['Дмитрий Донской','1359–1389',4],
+    ['Василий I','1389–1425',5], ['Юрий Звенигородский','1433–1434',5,war],
+    ['Василий II Тёмный','1425–1462',6,war], ['Василий Косой','1434',7,war],
+    ['Дмитрий Шемяка','1446–1447',7,war], ['Иван III','1462–1505',8],
+    ['Василий III','1505–1533',11], ['Иван IV Грозный','1533–1584',12],
+    ['Фёдор','1584–1598',13], ['Борис Годунов','1598–1605',14],
+    ['Лжедмитрий I','1605–1606',15], ['Василий Шуйский','1606–1610',16],
+    ['Семибоярщина','1610–1613',17]
+  ];
+  return normalizeChronology({title:'От Даниила Александровича до Семибоярщины',
+    nodes:lines.map(([name,dates,parent,period])=>({name,dates,parent,period}))});
+}
+function chronologyText(b) {
+  return [b.title,...b.nodes.map((n,i)=>[
+    (i+1)+'.', n.name, n.dates, n.parent===null?'':'← '+(n.parent+1)+'. '+b.nodes[n.parent].name,
+    n.period
+  ].filter(Boolean).join(' '))].join('\n');
+}
+function chronologyDescendants(nodes,i) {
+  const set=new Set([i]);
+  for (let j=i+1;j<nodes.length;j++) if(set.has(nodes[j].parent)) set.add(j);
+  return set;
+}
+
+// Reindex in traversal order after every structural edit. This also guarantees
+// that the prompt format always has parent indexes before their descendants.
+function editChronology(nodes,action,index,values={}) {
+  const rows=structuredClone(nodes);
+  const old=rows[index];
+  if (!old) throw Error('Запись не найдена.');
+  const fields={name:values.name?.trim(),dates:values.dates?.trim()||'',period:values.period?.trim()||''};
+  let focus=index;
+  if (['add','edit','above'].includes(action) && !fields.name) throw Error('Введите имя или событие.');
+  if (action==='add' || action==='above') {
+    if(rows.length>=500) throw Error('В дереве уже 500 записей. Начните новое дерево.');
+    focus=rows.length;
+    rows.push({...fields,parent:action==='above'?old.parent:index});
+    if(action==='above') old.parent=focus;
+  } else if (action==='edit') {
+    const parent=values.parent===undefined ? old.parent : values.parent;
+    if (old.parent!==null && (!rows[parent] || chronologyDescendants(rows,index).has(parent)))
+      throw Error('Выберите предшественника вне этой ветви.');
+    Object.assign(old,fields,{parent:old.parent===null?null:parent});
+  } else if (action==='delete') {
+    const children=rows.filter(n=>n.parent===index);
+    if(old.parent===null && children.length!==1) throw Error('У начала дерева должен остаться один преемник.');
+    for(const n of children) n.parent=old.parent;
+    focus=old.parent ?? rows.indexOf(children[0]);
+    rows[index]=null;
+  }
+  const children=rows.map(()=>[]);
+  let root;
+  rows.forEach((n,j)=>{
+    if(!n)return;
+    if(n.parent===null)root=j;
+    else children[n.parent].push(j);
+  });
+  if(action==='left' || action==='right') {
+    const siblings=children[old.parent] || [];
+    const p=siblings.indexOf(index),q=p+(action==='left'?-1:1);
+    if(p>=0 && q>=0 && q<siblings.length) [siblings[p],siblings[q]]=[siblings[q],siblings[p]];
+  }
+  const result=[];
+  let selected;
+  function visit(j,parent) {
+    const next=result.length;
+    if(j===focus)selected=next;
+    result.push({...rows[j],parent});
+    for(const child of children[j]) visit(child,next);
+  }
+  visit(root,null);
+  return {nodes:result,selected};
+}
+
+// Pack adjacent subtrees using the occupied horizontal interval of each level.
+// A column is one label wide. Only siblings sharing a level need clearance.
+function layoutChronology(nodes) {
+  const children=nodes.map(()=>[]);
+  nodes.forEach((n,i)=>{if(n.parent!==null)children[n.parent].push(i);});
+  function layout(i) {
+    const points=[], bounds=[], centers=[];
+    for(const child of children[i]) {
+      const branch=layout(child);
+      let offset=0;
+      branch.bounds.forEach(([left],level)=>{
+        if(bounds[level]) offset=Math.max(offset,bounds[level][1]+1-left);
+      });
+      for(const p of branch.points) points.push({i:p.i,x:p.x+offset,y:p.y+1});
+      branch.bounds.forEach(([l,r],level)=>{
+        bounds[level]=[bounds[level]?.[0]??l+offset,r+offset];
+      });
+      centers.push(branch.points[0].x+offset);
+    }
+    const x=centers.length?(centers[0]+centers.at(-1))/2:0;
+    return {points:[{i,x,y:0},...points],bounds:[[x,x],...bounds]};
+  }
+  const points=layout(0).points.sort((a,b)=>a.i-b.i);
+  const width=Math.max(...points.map(p=>p.x))+1;
+  return {points,children,width};
+}
+
+
+// --- src\utils\noteBlocks.js ---
+
+const noteMarkers = [
+  ['yellow','Термины','#fef08a'],['blue','Даты и числа','#bfdbfe'],['green','Примеры','#bbf7d0'],
+  ['pink','Ловушки','#fecdd3'],['violet','Личности','#e9d5ff'],['orange','Запомнить','#fed7aa']
+];
+function cleanNoteHtml(value) {
+  const tpl = document.createElement('template');
+  tpl.innerHTML = String(value ?? '');
+  const allowed = new Set(['B','STRONG','I','EM','U','S','SUB','SUP','BR','SPAN','DIV','P','OL','UL','LI','CODE']);
+  for (const el of [...tpl.content.querySelectorAll('*')]) {
+    if (!allowed.has(el.tagName) || el.namespaceURI !== 'http://www.w3.org/1999/xhtml') {
+      el.replaceWith(document.createTextNode(el.textContent));
+      continue;
+    }
+    const classes = [...el.classList].filter(c => c === 'note-gap' || noteMarkers.some(([k]) => c === 'inline-marker-'+k));
+    for (const a of [...el.attributes]) el.removeAttribute(a.name);
+    if (classes.length) el.className = classes.join(' ');
+  }
+  return tpl.innerHTML;
+}
+function noteText(html) {
+  const tpl = document.createElement('template');
+  tpl.innerHTML = String(html || '').replace(/<(?:br|\/div|\/p|\/li)\b[^>]*>/gi, '\n');
+  return tpl.content.textContent.trim();
+}
+function blockText(b) {
+  if (b.type==='chronology') return chronologyText(b);
+  return [b.title,noteText(b.html),b.latex,b.caption,...(b.rows || []).map(row =>
+    row.map(c => noteText(c.html)).join(' | '))].filter(Boolean).join('\n');
+}
+function noteGrid(type, rows) {
+  const width = Math.max(...rows.map(r => r.length), type === 'timeline' ? 2 : 1);
+  return {id:uid('grid'),type,hasHeader:type === 'table',firstColAccent:type === 'table',
+    rows:rows.map(r => Array.from({length:width},(_,i) => ({html:escapeHtml(r[i] ?? ''), tint:''})))};
+}
+function normalizeStudyGrid(b) {
+  if (!['chain','columns','timeline'].includes(b.type) || !Array.isArray(b.rows) || !b.rows.length) return null;
+  const width = b.type === 'chain' ? 1 : b.type === 'timeline' ? 2 : b.rows[0]?.length;
+  if (!width || (b.type === 'columns' && (![2,3].includes(width) || b.rows.length !== 1)) ||
+      !b.rows.every(r => Array.isArray(r) && r.length === width && r.every(v => typeof v === 'string'))) return null;
+  const grid = noteGrid(b.type,b.rows);
+  if (b.type === 'chain') {
+    grid.rows.forEach(([cell],i) => {
+      cell.level = i ? Math.min(Math.max(0, Math.trunc(b.levels?.[i]) || 0), grid.rows[i-1][0].level+1, 6) : 0;
+    });
+  }
+  return grid;
+}
+function timelineKey(value) {
+  const m = value.match(/(\d{1,2})[./](\d{1,2})[./](\d{3,4})/);
+  const year = Number(m?.[3] || value.match(/\d+/)?.[0]);
+  if (!Number.isFinite(year)) return Infinity;
+  return (/до\s*н\.?\s*э/i.test(value) ? -year : year)*10000 + (m ? +m[2]*100 + +m[1] : 0);
+}
+function sectionEnd(blocks, start) {
+  let end = start+1;
+  if (blocks[start]?.type === 'h2') while (end < blocks.length && !['h1','h2'].includes(blocks[end].type)) end++;
+  return end;
+}
+function moveNoteBlocks(blocks,start,before) {
+  if (start < 0 || start >= blocks.length || before < 0 || before > blocks.length) return false;
+  const end = sectionEnd(blocks,start);
+  if (before >= start && before <= end) return false;
+  const group = blocks.splice(start,end-start);
+  blocks.splice(before > start ? before-group.length : before,0,...group);
+  return true;
+}
+
+// Keep one snapshot per editing burst. Structural changes always get their own step.
+function noteHistory(initial) {
+  let current = JSON.stringify(initial), group, time = 0;
+  const past = [], future = [];
+  return {
+    record(blocks, key) {
+      const next = JSON.stringify(blocks);
+      if (current === next) return;
+      const now = Date.now();
+      if (!key || key !== group || now-time > 800) past.push(current);
+      if (past.length > 60) past.shift();
+      future.length = 0;
+      group = key;
+      time = now;
+      current = next;
+    },
+    can(redo) { return Boolean((redo ? future : past).length); },
+    step(redo) {
+      const source = redo ? future : past;
+      if (!source.length) return null;
+      (redo ? past : future).push(current);
+      current = source.pop();
+      group = null;
+      return JSON.parse(current);
+    }
+  };
+}
+
+
 // --- src\utils\aiJsonParser.js ---
 
 // Устойчивый парсер и авто-восстановитель JSON от ИИ (исправляет пропущенные запятые, неэкранированные кавычки в HTML, переносы строк, LaTeX-слэши, склеенные массивы и обрезанный хвост)
@@ -3581,6 +3803,8 @@ const INITIAL_DATA = DEMO_DATA;
 
 
 
+
+
 const STRIP_PREFERENCE = 'focus.showSyncStrip';
 const NOTE_TOOLS_PREFERENCE = 'focus.sideNoteTools';
 const LEGACY_LS_KEY = 'focus_ios_study_pwa_v1';
@@ -4185,8 +4409,13 @@ class StudyStore {
     if (!b || typeof b !== 'object') return null;
     const id = uid('blk');
     const type = b.type || 'p';
+    if (type === 'chronology') return normalizeChronology(b);
+    if (['timeline','chain','columns'].includes(type)) return normalizeStudyGrid(b);
+    const text = () => cleanNoteHtml(b.html ?? b.text);
 
-    if (type === 'table' && Array.isArray(b.rows)) {
+    if (type === 'table') {
+      if (!Array.isArray(b.rows) || !b.rows.length || !b.rows[0]?.length ||
+          !b.rows.every(r => Array.isArray(r) && r.length === b.rows[0].length)) return null;
       return {
         id,
         type: 'table',
@@ -4195,8 +4424,8 @@ class StudyStore {
         rows: b.rows.map((row) =>
           (Array.isArray(row) ? row : []).map((cell) =>
             typeof cell === 'string'
-              ? { html: cell, tint: '' }
-              : { html: String(cell?.html ?? cell?.text ?? ''), tint: cell?.tint || '' }
+              ? { html: cleanNoteHtml(cell), tint: '' }
+              : { html: cleanNoteHtml(cell?.html ?? cell?.text), tint: ['green','rose','yellow','blue'].includes(cell?.tint) ? cell.tint : '' }
           )
         )
       };
@@ -4207,7 +4436,7 @@ class StudyStore {
         type: 'spoiler',
         open: false,
         title: String(b.title || 'Проверь себя'),
-        html: String(b.html ?? b.text ?? '')
+        html: text()
       };
     }
     if (type === 'formula') {
@@ -4222,15 +4451,15 @@ class StudyStore {
         id,
         type: 'check',
         checked: Boolean(b.checked),
-        html: String(b.html ?? b.text ?? '')
+        html: text()
       };
     }
     return {
       id,
       type: ['h1', 'h2', 'p'].includes(type) ? type : 'p',
-      highlight: b.highlight || '',
-      label: b.label || '',
-      html: String(b.html ?? b.text ?? '')
+      highlight: ['amber','blue','rose','green','gray'].includes(b.highlight) ? b.highlight : '',
+      label: String(b.label || ''),
+      html: text()
     };
   }
 
@@ -5272,8 +5501,8 @@ function setStudyModel(choice) {
 function requestStudyModels() {
   return sendStudyRequest({action:'models'}, AbortSignal.timeout(15000));
 }
-function requestStudyAI(prompt, signal) {
-  return sendStudyRequest({prompt, ...getStudyModel()}, signal).then(data => data.content);
+function requestStudyAI(prompt, signal, image) {
+  return sendStudyRequest({prompt, image, ...getStudyModel()}, signal).then(data => data.content);
 }
 
 async function sendStudyRequest(body, signal) {
@@ -5521,7 +5750,9 @@ function indexNotes(subjects, outline) {
       note.blocks.forEach((b,index) => {
         if (outline && !['h1','h2'].includes(b.type)) return;
         const cells = b.rows?.flat().map(c => plain(c?.html ?? c)).join(' ');
-        const text = [b.label, b.title, plain(b.html), b.latex, b.caption, cells]
+        const comments = outline ? '' : b.comments?.map(c => c.text).join(' ');
+        const tree = b.nodes?.map(n => [n.name,n.dates,n.period].join(' ')).join(' ');
+        const text = [b.label, b.title, plain(b.html), b.latex, b.caption, cells, comments, tree]
           .filter(Boolean).join(' ').replace(/\s+/g, ' ').trim();
         if (!text || (!outline && index === 0 && text === topic.title)) return;
         rows.push({subject, topic, path, text, index, type:b.type});
@@ -5601,7 +5832,626 @@ function openNoteSearch(nav, scope = null, outline = null, jump = null) {
 }
 
 
+// --- src\views\noteAssistant.js ---
+
+
+
+
+
+
+
+
+
+const noteActions = {
+  note:'Составить конспект', short:'Сократить', explain:'Объяснить простыми словами',
+  organize:'Структурировать', table:'Превратить в таблицу', key:'Выделить главное',
+  example:'Добавить пример', verify:'Найти возможные фактические ошибки и отметить сомнения',
+  chain:'Построить причинно-следственную схему', timeline:'Составить ленту времени',
+  chronology:'Построить хронологическое дерево', treeScan:'Перенести хронологическое дерево со снимка',
+  continue:'Продолжить в том же стиле', cards:'Создать карточки', test:'Создать тест',
+  ocr:'Распознать текст с изображения', scan:'Распознать таблицу с изображения'
+};
+function noteTaskPrompt(action,subject,topic,source,wishes,count) {
+  const format = {
+    chronology:'Верни объект с массивом blocks, содержащим одно дерево. Формат одного блока: '+chronologyPrompt,
+    treeScan:'Перенеси имена, даты, рамки и стрелки с изображения без домыслов. Верни объект с массивом blocks. Формат одного блока: '+chronologyPrompt,
+    table:'{"blocks":[{"type":"table","rows":[["Название","Признаки"],["А","Б"]]}]}. Все строки одной длины.',
+    chain:'{"blocks":[{"type":"chain","rows":[["Причина"],["Следствие"],["Другое следствие"]],"levels":[0,1,1]}]}. Уровень означает глубину ветви.',
+    timeline:'{"blocks":[{"type":"timeline","rows":[["Год","Событие"]]}]}. Без шапки, от ранних событий к поздним.',
+    cards:'Ровно '+count+' разных карточек. {"cards":[{"front":"Вопрос","back":"Ответ"}]}',
+    test:'Ровно '+count+' разных вопросов. {"title":"Заголовок","questions":[{"type":"single","prompt":"Вопрос","options":["А","Б","В","Г"],"correctIndex":0,"explanation":"Почему"}]}. Индексы с нуля.'
+  };
+  return [`ЕГЭ · ${subject.name} · ${topic.title}. ${noteActions[action]}.${source ? ' Используй исходный материал.' : ''}`,
+    'Верни только валидный JSON на русском языке, без Markdown. Замени образцы содержанием.',
+    format[action === 'scan' ? 'table' : action] ||
+    '{"blocks":[{"type":"h2","html":"Раздел"},{"type":"p","html":"Текст"}]}. Для короткого ответа достаточно одного p. Допустимы также блоки formula с latex, spoiler с title и html, check с html. В p можно добавить highlight (amber, blue, rose, green) и label. Используй только простую разметку b, i, u. Экранируй обратные слеши LaTeX.',
+    wishes && 'Пожелания: '+wishes,source && 'Исходный материал:\n'+source].filter(Boolean).join('\n');
+}
+function parseNoteAnswer(raw,action,count) {
+  const json = raw.trim().replace(/^```(?:json)?\s*|\s*```$/gi,'');
+  if (['cards','test'].includes(action)) return checkStudyResult(json,count,action === 'cards');
+  let data;
+  try { data = JSON.parse(json); } catch { throw Error('Нужен JSON из ответа ИИ. Скопируйте ответ полностью.'); }
+  const list = Array.isArray(data) ? data : data?.blocks || [data];
+  const required = {table:'table',scan:'table',timeline:'timeline',chain:'chain',chronology:'chronology',treeScan:'chronology'}[action];
+  if (!Array.isArray(list) || !list.length || list.some(b => !b || (required ? b.type !== required :
+    !['h1','h2','p','formula','check','spoiler','chain','timeline','table','columns','chronology'].includes(b.type))))
+    throw Error('Проверьте типы блоков в ответе. Используйте формат из промпта.');
+  const blocks = list.map(b => store.normalizeImportedBlock(b));
+  if (blocks.some((b,i)=>!b && list[i].type==='chronology')) throw Error('Проверьте дерево. У первой записи parent равен null, у остальных укажите индекс более ранней записи с нуля.');
+  if (blocks.some(b => !b || !blockText(b).trim())) throw Error('Проверьте текст и строки таблиц в ответе.');
+  return blocks;
+}
+function openNoteAssistant({subject,topic,source='',image,apply,canReplace=false,empty=false}) {
+  openModal((sheet,close) => {
+    const get = s => sheet.querySelector(s);
+    sheet.classList.add('notebook-dialog');
+    const actions = Object.entries(noteActions).filter(([id]) => image ? ['ocr','scan','treeScan'].includes(id) :
+      !['ocr','scan','treeScan'].includes(id) && (!empty || ['note','chronology'].includes(id)));
+    sheet.innerHTML = `<div class="study-heading"><h3>Помощник ИИ</h3><button class="btn btn-soft btn-sm" data-cancel>Закрыть</button></div>
+      <select class="ege-input" aria-label="Действие ИИ">${actions.map(([id,label]) => `<option value="${id}" ${id==='short' && source ? 'selected':''}>${label}</option>`).join('')}</select>
+      <label data-count hidden>Количество от 1 до 30<input class="ege-input" type="number" min="1" max="30" value="5"></label>
+      ${image ? `<img class="assistant-image" src="${escapeHtml(image)}" alt="Исходный снимок"><p>Для внешнего чата приложите этот снимок к промпту. Для генерации здесь нужна модель с поддержкой изображений.</p>` :
+      `<label>Исходный материал<textarea class="ege-input" data-source rows="4" placeholder="Можно оставить пустым и составить конспект по теме">${escapeHtml(source)}</textarea></label>`}
+      <textarea class="ege-input" rows="2" data-wishes placeholder="Дополнительные пожелания"></textarea>
+      <small>При генерации тема, материал${image ? ', снимок':''} и пожелания уйдут выбранной модели. Запрос может быть платным.</small>
+      <div class="nb-row"><button class="btn btn-primary btn-sm" data-generate>✦ Сгенерировать</button>
+      <button class="btn btn-soft-blue btn-sm" data-copy>Копировать промпт</button>
+      <button class="btn btn-soft btn-sm" data-paste>Вставить ответ</button></div>
+      <textarea class="ege-input" rows="5" readonly hidden data-prompt></textarea>
+      <div data-manual hidden><textarea class="ege-input" data-answer rows="5" placeholder="Вставьте ответ ИИ в формате JSON"></textarea>
+      <button class="btn btn-soft-blue btn-sm" data-parse>Посмотреть результат</button></div>
+      <div role="status"></div><div class="nb-preview" hidden></div>
+      <div data-save hidden><div class="nb-row"><button class="btn btn-primary btn-sm" data-insert></button>
+      <button class="btn btn-soft btn-sm" data-replace>Заменить выделение</button></div></div>`;
+    const select = get('select'), status = get('[role=status]'), answer = get('[data-answer]');
+    const controller = new AbortController();
+    const observer = new MutationObserver(() => {
+      if (!sheet.isConnected) {controller.abort(); observer.disconnect();}
+    });
+    observer.observe(sheet.parentNode.parentNode,{childList:true});
+    get('[data-cancel]').onclick = close;
+    let result;
+    const action = () => select.value;
+    const study = () => ['test','cards'].includes(action());
+    const count = () => Number(get('input').value);
+    function reset() {
+      result = null;
+      get('[data-count]').hidden = !study();
+      get('[data-save]').hidden = get('.nb-preview').hidden = get('[data-prompt]').hidden = true;
+      status.textContent = '';
+    }
+    sheet.oninput = reset;
+    reset();
+    function promptText() {
+      if (study() && (!Number.isInteger(count()) || count()<1 || count()>30)) throw Error('Введите количество от 1 до 30.');
+      return noteTaskPrompt(action(),subject,topic,get('[data-source]')?.value.trim(),get('[data-wishes]').value.trim(),count());
+    }
+    get('[data-copy]').onclick = async () => {
+      try {
+        const text = promptText();
+        const field = get('[data-prompt]');
+        field.value = text;
+        try { await navigator.clipboard.writeText(text); status.textContent='Промпт скопирован. Вставьте ответ ниже.'; }
+        catch {field.hidden=false;field.select(); status.textContent='Скопируйте выделенный промпт вручную.';}
+        get('[data-manual]').hidden=false;
+      } catch(e) {status.textContent=e.message;}
+    };
+    get('[data-paste]').onclick = () => {get('[data-manual]').hidden=false;answer.focus();};
+    function preview() {
+      reset();
+      try {
+        result = parseNoteAnswer(answer.value,action(),count());
+        const panel = get('.nb-preview');
+        panel.textContent = (action()==='test' ? result.questions.map(q=>[q.prompt,...(q.options||[]),
+          'Ответ: '+(q.options?.[q.correctIndex] ?? q.acceptedAnswers ?? q.rubric ?? ''),q.explanation].filter(Boolean).join('\n')) :
+          action()==='cards' ? result.map(c=>c.front+' → '+c.back) : result.map(blockText)).join('\n\n');
+        if (result.length===1 && result[0].type==='chronology') panel.innerHTML=renderChronology(result[0],'read');
+        get('[data-insert]').textContent = study() ? 'Сохранить в теме' : empty ? 'Создать конспект' : 'Вставить ниже';
+        get('[data-replace]').hidden = study() || !canReplace;
+        panel.hidden=get('[data-save]').hidden=false;
+        status.textContent='Проверьте результат перед сохранением.';
+        get('[data-save]').scrollIntoView({block:'nearest'});
+      } catch(e) {status.textContent=e.message;get('[data-manual]').hidden=false;}
+    }
+    get('[data-parse]').onclick = preview;
+    get('[data-generate]').onclick = async () => {
+      reset();
+      const fields = sheet.querySelectorAll('input,textarea,select,button:not([data-cancel])');
+      try {
+        const prompt = promptText();
+        fields.forEach(x=>x.disabled=true);
+        status.textContent='Генерирую…';
+        const raw = await requestStudyAI(prompt,controller.signal,image);
+        if (!sheet.isConnected) return;
+        answer.value=raw;
+        preview();
+      } catch(e) {status.textContent=e.message;}
+      finally { fields.forEach(x=>x.disabled=false); }
+    };
+    function save(replace) {
+      if (!result) return;
+      try {
+        if (action()==='cards') store.importFlashcardsFromAi(topic.id,result);
+        else if (action()==='test') store.addCustomTestFromCode({id:result.id,title:result.title,subjectId:subject.id,
+          topicId:topic.id,questions:normalizeQuestionList(result.questions,result)});
+        else apply(result,replace);
+        close();
+        showToast(study() ? 'Сохранено в теме' : 'Конспект обновлён');
+      } catch(e) {status.textContent=e.message;}
+    }
+    get('[data-insert]').onclick=()=>save(false);
+    get('[data-replace]').onclick=()=>save(true);
+  });
+}
+
+
+// --- src\views\noteImage.js ---
+
+function editNoteImage(img,block,save,recognize) {
+  if (!img?.naturalWidth) return showToast('Дождитесь загрузки изображения');
+  openModal((sheet,close)=>{
+    sheet.classList.add('notebook-dialog','image-dialog');
+    sheet.innerHTML=`<div class="study-heading"><h3>Разметка снимка</h3><button class="btn btn-soft btn-sm" data-cancel>Отмена</button></div>
+      <div class="nb-row"><select class="ege-input" style="width:auto" aria-label="Инструмент">
+        <option value="pen">Перо</option><option value="arrow">Стрелка</option><option value="rect">Рамка</option>
+        <option value="text">Подпись</option><option value="crop">Обрезать</option><option value="mask">Скрыть при повторении</option></select>
+        <input type="color" value="#eb394b" aria-label="Цвет"><button class="btn btn-soft btn-sm" data-undo>↶ Отменить</button></div>
+      <input class="ege-input" type="text" placeholder="Текст подписи" hidden>
+      <small>Проведите по снимку. Для подписи коснитесь нужной точки. Рамки с пунктиром станут пропусками.</small>
+      <canvas></canvas><div class="nb-row"><button class="btn btn-primary btn-sm" data-save>Сохранить</button>
+      <button class="btn btn-soft-blue btn-sm" data-ocr>✦ Распознать оригинал</button>
+      <button class="btn btn-soft btn-sm" data-clear>Убрать маски</button></div>`;
+    const get=s=>sheet.querySelector(s), canvas=get('canvas'), tool=get('select'), label=get('[type=text]');
+    const bitmap=document.createElement('canvas');
+    const scale=Math.min(1,1280/Math.max(img.naturalWidth,img.naturalHeight));
+    bitmap.width=Math.max(1,Math.round(img.naturalWidth*scale));
+    bitmap.height=Math.max(1,Math.round(img.naturalHeight*scale));
+    const base=bitmap.getContext('2d');
+    base.fillStyle='#fff';base.fillRect(0,0,bitmap.width,bitmap.height);
+    base.drawImage(img,0,0,bitmap.width,bitmap.height);
+    let original;
+    try {original=bitmap.toDataURL('image/jpeg',.88);}
+    catch {close();return showToast('Загрузите изображение с устройства');}
+    let masks=structuredClone(block.masks || []), stroke=null;
+    const history=[];
+    function remember(){
+      if (history.length>=10) history.shift();
+      history.push([base.getImageData(0,0,bitmap.width,bitmap.height),structuredClone(masks)]);
+    }
+    function draw(ctx,points) {
+      const [x,y]=points[0], [u,v]=points.at(-1), w=u-x,h=v-y;
+      const size=Math.max(2,bitmap.width/300);
+      ctx.lineWidth=size; ctx.strokeStyle=ctx.fillStyle=get('[type=color]').value;
+      ctx.lineCap=ctx.lineJoin='round';
+      ctx.beginPath();ctx.moveTo(x,y);
+      switch(tool.value) {
+        case 'pen': for(const p of points) ctx.lineTo(...p); break;
+        case 'arrow': {
+          const angle=Math.atan2(h,w);
+          ctx.lineTo(u,v);
+          for(const d of [-.5,.5]) {ctx.moveTo(u,v);ctx.lineTo(u-size*5*Math.cos(angle+d),v-size*5*Math.sin(angle+d));}
+          break;
+        }
+        case 'text': ctx.font='bold '+Math.max(14,size*7)+'px sans-serif';ctx.fillText(label.value,x,y);return;
+        default: ctx.rect(x,y,w,h);
+      }
+      ctx.stroke();
+    }
+    function paint(){
+      canvas.width=bitmap.width;canvas.height=bitmap.height;
+      const ctx=canvas.getContext('2d');
+      ctx.drawImage(bitmap,0,0);
+      if(stroke) draw(ctx,stroke);
+      ctx.strokeStyle='#007aff';ctx.lineWidth=2;ctx.setLineDash([6,4]);
+      for(const [x,y,w,h] of masks) ctx.strokeRect(x*canvas.width,y*canvas.height,w*canvas.width,h*canvas.height);
+      get('[data-undo]').disabled=!history.length;
+    }
+    const point=e=>{
+      const r=canvas.getBoundingClientRect();
+      return [Math.max(0,Math.min(1,(e.clientX-r.left)/r.width))*canvas.width,
+        Math.max(0,Math.min(1,(e.clientY-r.top)/r.height))*canvas.height];
+    };
+    canvas.onpointerdown=e=>{
+      if(!e.isPrimary) return;
+      if(tool.value==='text' && !label.value.trim()) return label.focus();
+      canvas.setPointerCapture(e.pointerId);stroke=[point(e)];paint();
+    };
+    canvas.onpointermove=e=>{if(stroke && e.isPrimary){stroke.push(point(e));paint();}};
+    canvas.onpointercancel=()=>{stroke=null;paint();};
+    canvas.onpointerup=e=>{
+      if(!stroke || !e.isPrimary) return;
+      const points=stroke;stroke=null;
+      points.push(point(e));
+      const [x,y]=points[0], [u,v]=points.at(-1);
+      const left=Math.round(Math.min(x,u)),top=Math.round(Math.min(y,v)),
+        w=Math.round(Math.abs(x-u)),h=Math.round(Math.abs(y-v));
+      if(['crop','mask'].includes(tool.value) && (w<4 || h<4)) return paint();
+      remember();
+      if(tool.value==='crop'){
+        const data=base.getImageData(left,top,w,h);
+        masks=masks.map(([a,b,c,d])=>{
+          const x=a*bitmap.width-left,y=b*bitmap.height-top;
+          return [Math.max(0,x)/w,Math.max(0,y)/h,(Math.min(w,x+c*bitmap.width)-Math.max(0,x))/w,
+            (Math.min(h,y+d*bitmap.height)-Math.max(0,y))/h];
+        }).filter(m=>m[2]>0 && m[3]>0);
+        bitmap.width=w;bitmap.height=h;base.putImageData(data,0,0);
+      } else if(tool.value==='mask') masks.push([left/canvas.width,top/canvas.height,w/canvas.width,h/canvas.height]);
+      else draw(base,points);
+      paint();
+    };
+    get('[data-undo]').onclick=()=>{
+      const [data,old]=history.pop();masks=old;
+      bitmap.width=data.width;bitmap.height=data.height;base.putImageData(data,0,0);paint();
+    };
+    tool.onchange=()=>{label.hidden=tool.value!=='text';};
+    get('[data-clear]').onclick=()=>{remember();masks=[];paint();};
+    get('[data-cancel]').onclick=close;
+    get('[data-ocr]').onclick=()=>{close();recognize(original);};
+    get('[data-save]').onclick=async e=>{
+      const button=e.currentTarget;
+      button.disabled=true;
+      try{
+        const blob=await new Promise(resolve=>bitmap.toBlob(resolve,'image/png'));
+        const mediaId=await store.saveImageFromFile(blob);
+        if(sheet.isConnected){save({mediaId,masks});close();}
+      }catch(err){showToast(err.message);button.disabled=false;}
+    };
+    paint();
+  });
+}
+
+
+// --- src\views\noteTools.js ---
+
+const notebookTools = {
+  h2:'Раздел',p:'Абзац',check:'Чек-лист',spoiler:'Спойлер',formula:'Формула',table:'Таблица',
+  chronology:'Хронологическое дерево · династия',timeline:'Лента времени · даты',
+  chain:'Схема · причины и следствия',compare:'Сравнение',columns:'Колонки',
+  ul:'Список',ol:'Нумерация',symbol:'Символы',link:'Ссылка на тему',template:'Шаблоны',image:'Фото'
+};
+const notebookModes = {write:'Написание',read:'Чтение',review:'Повторение',brief:'Выжимка'};
+
+function readNotebookSetting(key, fallback) {
+  try {return JSON.parse(localStorage.getItem('focus.notes.'+key)) ?? fallback;} catch {return fallback;}
+}
+function writeNotebookSetting(key,value) {
+  try {localStorage.setItem('focus.notes.'+key,JSON.stringify(value));return true;}
+  catch {showToast('Не удалось сохранить на устройстве');return false;}
+}
+function notebookSettings() {
+  const saved=readNotebookSetting('markers',{});
+  return {
+    markers:noteMarkers.map(([k,label,color])=>[k,String(saved[k]?.label||label),
+      /^#[\da-f]{6}$/i.test(saved[k]?.color) ? saved[k].color : color]),
+    pins:readNotebookSetting('pins',['timeline','chain']).filter(k=>Object.hasOwn(notebookTools,k))
+  };
+}
+function notebookDialog(title,body,init) {
+  openModal((sheet,close)=>{
+    sheet.classList.add('notebook-dialog');
+    sheet.innerHTML=`<div class="study-heading"><h3>${escapeHtml(title)}</h3><button class="btn btn-soft btn-sm" data-done>Закрыть</button></div>${body}`;
+    sheet.querySelector('[data-done]').onclick=close;
+    init(sheet,close);
+  });
+}
+function editNotebookSettings(settings,refresh) {
+  notebookDialog('Панель и маркеры',`<small>Закрепить на панели</small>
+    <div class="nb-row">${Object.entries(notebookTools).map(([k,label])=>`<label class="nb-chip">
+      <input type="checkbox" value="${k}" ${settings.pins.includes(k)?'checked':''}> ${label}</label>`).join('')}</div>
+    <small>Цвет и назначение маркеров на этом устройстве</small>
+    ${settings.markers.map(([k,label,color])=>`<div class="nb-row" data-marker="${k}"><input type="color" value="${color}" aria-label="Цвет">
+      <input class="ege-input" style="flex:1" maxlength="36" value="${escapeHtml(label)}" aria-label="Название"></div>`).join('')}
+    <button class="btn btn-primary" data-save>Применить</button>`,(sheet,close)=>{
+      sheet.querySelector('[data-save]').onclick=()=>{
+        const markers={};
+        for(const row of sheet.querySelectorAll('[data-marker]')) markers[row.dataset.marker]={
+          color:row.firstElementChild.value,label:row.lastElementChild.value.trim()};
+        writeNotebookSetting('markers',markers);
+        writeNotebookSetting('pins',[...sheet.querySelectorAll('input:checked')].map(x=>x.value));
+        close();refresh();
+      };
+    });
+}
+function noteCollection(subject,topic,settings,go) {
+  const list=[];
+  const template=document.createElement('template');
+  for(const t of subject.topics.filter(t=>t.id===topic.id || (topic.module && t.module===topic.module))) {
+    store.getTopicNote(t.id)?.blocks.forEach((b,index)=>{
+      const add=(key,title,context)=>list.push({t,index,key,title,context});
+      for(const comment of b.comments || []) add('comments',comment.text,comment.quote);
+      if(b.type==='chronology') for(const node of b.nodes) {
+        if(node.dates) add('blue',node.dates,node.name);
+      }
+      const html=[b.html,...(b.rows||[]).flat().map(c=>c.html)].join(' ');
+      if (html.includes('inline-marker-')) {
+        template.innerHTML=html;
+        const context=noteText(html);
+        for(const [k] of settings.markers) {
+          for(const span of template.content.querySelectorAll('.inline-marker-'+k)) {
+            if(span.textContent.trim()) add(k,span.textContent,context);
+          }
+        }
+      }
+      if(b.type==='timeline') for(const [date,event] of b.rows) {
+        if(noteText(date.html)) add('blue',noteText(date.html),noteText(event.html));
+      }
+    });
+  }
+  notebookDialog('Подборка по модулю',`<small>${escapeHtml(topic.module || topic.title)} · переход к исходному абзацу по нажатию</small>
+    <select class="ege-input" aria-label="Категория"><option value="">Все выделения и заметки</option>
+    ${[...settings.markers,['comments','На полях']].map(([k,label])=>`<option value="${k}">${escapeHtml(label)} · ${list.filter(r=>r.key===k).length}</option>`).join('')}</select>
+    <div class="study-list"></div>`,(sheet,close)=>{
+      const select=sheet.querySelector('select'),box=sheet.querySelector('.study-list');
+      select.onchange=()=>{
+        const matches=list.filter(r=>!select.value||r.key===select.value);
+        if(select.value==='blue') matches.sort((a,b)=>timelineKey(a.title)-timelineKey(b.title));
+        box.textContent=matches.length?'':'Выделите фрагмент маркером или оставьте заметку на полях.';
+        for(const row of matches) {
+          const btn=document.createElement('button');btn.className='note-result';
+          btn.innerHTML=`<small>${escapeHtml(row.t.title)}</small><b>${escapeHtml(row.title)}</b><span>${escapeHtml(row.context)}</span>`;
+          btn.onclick=()=>{close();go(row.t,row.index);};box.append(btn);
+        }
+      };
+      select.onchange();
+    });
+}
+function noteTemplates(blocks,insert) {
+  const key='templates.'+store.mode;
+  const templates=readNotebookSetting(key,[]);
+  const preset=['Период правления','Внутренняя политика','Внешняя политика','Итоги'].flatMap(title=>
+    [{type:'h2',html:title},{type:'p',html:''}]);
+  notebookDialog('Шаблоны',`<button class="btn btn-soft-blue" data-template="-1">Правление исторической личности</button>
+    ${templates.map((t,i)=>`<div class="nb-row"><button class="btn btn-soft" data-template="${i}">${escapeHtml(t.name)}</button>
+    <button class="btn btn-soft btn-sm" data-remove="${i}">Удалить</button></div>`).join('')}
+    <small>Сохранить структуру этого конспекта на устройстве. Заголовки разделов и шапки таблиц останутся, ответы и изображения будут исключены.</small>
+    <input class="ege-input" maxlength="64" placeholder="Название шаблона"><button class="btn btn-primary" data-save>Сохранить шаблон</button>`,(sheet,close)=>{
+    for(const button of sheet.querySelectorAll('[data-template]')) button.onclick=()=>{
+      const rows=templates[button.dataset.template]?.blocks || preset;
+      close();insert(structuredClone(rows).map(b=>({...b,id:uid('blk')})));
+    };
+    for(const button of sheet.querySelectorAll('[data-remove]')) button.onclick=()=>{
+      templates.splice(+button.dataset.remove,1);writeNotebookSetting(key,templates);close();noteTemplates(blocks,insert);
+    };
+    sheet.querySelector('[data-save]').onclick=()=>{
+      const name=sheet.querySelector('input').value.trim();
+      if(!name) return showToast('Введите название');
+      const structure=blocks.filter(b=>!['image','h1'].includes(b.type)).map(b=>{
+        const {type,highlight,label,title,hasHeader,firstColAccent,list,indent}=b;
+        return {type,highlight,label,title,hasHeader,firstColAccent,list,indent,
+          nodes:b.nodes?.map(({parent})=>({parent,name:'Новая запись',dates:'',period:''})),
+          html:type==='h2'?escapeHtml(noteText(b.html)):'',
+          rows:b.rows?.map((row,r)=>row.map(c=>({html:hasHeader && !r?escapeHtml(noteText(c.html)):'',level:c.level})))};
+      });
+      if(!structure.length) return showToast('Добавьте разделы или абзацы');
+      templates.push({name,blocks:structure});
+      if(writeNotebookSetting(key,templates)){close();showToast('Шаблон сохранён');}
+    };
+  });
+}
+function createStudyBlock(type) {
+  if(type==='compare') return noteGrid('table',[['Критерий','Понятие А','Понятие Б'],['Признаки','',''],['Пример','','']]);
+  if(type==='columns') return noteGrid(type,[['','']]);
+  if(type==='timeline') return noteGrid(type,[['',''],['','']]);
+  if(type==='chain') return {...noteGrid(type,[[''],['']]),rows:[[{html:'',level:0}],[{html:'',level:1}]]};
+  if(['ul','ol'].includes(type)) return {id:uid('blk'),type:'p',list:type,indent:0,html:''};
+}
+function renderStudyBlock(b,mode,hiddenColumn) {
+  const write=mode==='write',timeline=b.type==='timeline',chain=b.type==='chain';
+  const action=(key,label,i=0)=>`<button class="nb-chip" data-grid="${key}" data-row="${i}">${label}</button>`;
+  return `<div class="note-block nb-grid nb-${b.type}" data-btype="${b.type}">
+    <div class="nb-row"><b>${timeline?'Лента времени':chain?'Причины и следствия':'Колонки'}</b>
+      ${write ? (timeline ? action('sort','По дате') : '') + (b.type==='columns' ?
+      action('columns',b.rows[0].length===2?'+ Колонка':'− Колонка') : action('add','+ '+(timeline?'Событие':'Звено'),b.rows.length-1)) +
+      `<button data-del-block="${b.id}" aria-label="Удалить блок">×</button>`:''}
+      ${timeline && mode==='review' ? action('alternate',hiddenColumn===1?'Скрыть даты':'Скрыть события'):''}</div>
+    ${b.rows.map((row,i)=>`<div class="nb-grid-row" style="--level:${row[0].level||0}">
+      ${chain?`<span class="nb-arrow">${i?'↳':'●'}</span>`:''}
+      ${row.map((cell,c)=>`<div class="cell-editable ${mode==='review' && timeline && c===(hiddenColumn??0)?'nb-conceal':''}"
+        contenteditable="true" data-tbid="${b.id}" data-r="${i}" data-c="${c}" data-placeholder="${timeline?(c?'Событие':'Дата'):chain?(i?'Следствие':'Причина'):'Текст'}">${cell.html}</div>`).join('')}
+      ${write && b.type!=='columns'?`<div class="nb-row">${chain?action('up','↑',i)+action('down','↓',i)+action('out','←',i)+action('in','→',i)+action('branch','+ Ветвь',i):''}
+        ${action('delete','×',i)}</div>`:''}</div>`).join('')}</div>`;
+}
+function updateStudyBlock(b,action,i) {
+  const rows=b.rows;
+  const level=n=>rows[n]?.[0].level||0;
+  if(action==='sort') rows.sort((a,b)=>timelineKey(noteText(a[0].html))-timelineKey(noteText(b[0].html)));
+  if(action==='columns') {
+    if(rows[0].length===2) rows[0].push({html:''});
+    else if (!noteText(rows[0][2].html) || confirm('Удалить содержимое третьей колонки?')) rows[0].pop();
+  }
+  if(action==='add'||action==='branch') rows.splice(i+1,0,b.type==='timeline'?[{html:''},{html:''}]:
+    [{html:'',level:Math.min(6,level(i)+Number(action==='branch'))}]);
+  if(action==='delete' && rows.length>1) rows.splice(i,1);
+  if(action==='up' && i>0) rows.splice(i-1,0,...rows.splice(i,1));
+  if(action==='down' && i<rows.length-1) rows.splice(i+1,0,...rows.splice(i,1));
+  if(action==='in'||action==='out') rows[i][0].level=level(i)+(action==='in'?1:-1);
+  if(b.type==='chain') rows.forEach(([c],n)=>{c.level=n?Math.max(0,Math.min(6,level(n-1)+1,level(n))):0;});
+}
+function notebookScratch(mount,topic,insert) {
+  const key='scratch.'+store.mode+'.'+topic.id;
+  const panel=document.createElement('aside');
+  panel.className='nb-scratch';
+  panel.innerHTML=`<div class="study-heading"><b>Черновик</b><button class="nb-chip" data-close>Закрыть</button></div>
+    <textarea class="ege-input" rows="6" placeholder="Сохраняется на этом устройстве"></textarea>
+    <button class="btn btn-soft-blue btn-sm" data-add>Вставить в конспект</button>`;
+  const text=panel.querySelector('textarea');
+  text.value=readNotebookSetting(key,'');
+  text.oninput=()=>writeNotebookSetting(key,text.value);
+  panel.querySelector('[data-close]').onclick=()=>panel.remove();
+  panel.querySelector('[data-add]').onclick=()=>{
+    if(text.value.trim()) insert([{type:'p',id:uid('blk'),html:escapeHtml(text.value).replace(/\n/g,'<br>')}]);
+  };
+  mount.append(panel);text.focus();
+}
+
+
+// --- src\views\chronology.js ---
+
+
+
+
+const treeButton=(action,label,index=0,title=label)=>
+  `<button type="button" class="nb-chip" data-tree="${action}" data-node="${index}" title="${escapeHtml(title)}" aria-label="${escapeHtml(title)}">${label}</button>`;
+function renderChronology(b,mode,hideNames=false) {
+  const write=mode==='write',review=mode==='review';
+  const {points,children,width}=layoutChronology(b.nodes);
+  const pct=x=>(x*100/width)+'%';
+  const periods=new Map();
+  const wires=[],labels=[];
+  for(const p of points) {
+    const {name,dates,period}=b.nodes[p.i];
+    const y=2*p.y+1;
+    const left=pct(p.x), mid=pct(p.x+.5);
+    const family=children[p.i];
+    if(family.length) {
+      const first=points[family[0]].x+.5, last=points[family.at(-1)].x+.5;
+      wires.push(`<div class="ct-wire" aria-hidden="true" style="grid-row:${y+1}">
+        <i class="ct-stem" style="left:${mid}"></i>
+        <i class="ct-cross" style="left:${pct(first)};width:${pct(last-first)}"></i>
+        ${family.map(j=>`<i class="ct-end" style="left:${pct(points[j].x+.5)}"></i>`).join('')}</div>`);
+    }
+    const group=period && periods.get(period);
+    if(period) {
+      if(!group) periods.set(period,new Map());
+      const levels=periods.get(period);
+      if(!levels.has(y)) levels.set(y,[]);
+      levels.get(y).push(p.x);
+    }
+    const text=(s,hide,cls)=>`<span class="${cls}${review && hide?' nb-conceal':''}">${escapeHtml(s)}</span>`;
+    labels.push(`<div class="ct-item" data-position="${p.i}" style="grid-row:${y};margin-left:${left};width:${pct(1)}">
+      <div class="ct-label" ${write?`data-tree="edit" data-node="${p.i}" role="button" tabindex="0" title="Изменить запись и связи"`:''}>
+        ${text(name||'Без названия',hideNames,'ct-name')}
+        ${dates?text(dates,!hideNames,'ct-dates'):''}
+        ${period && !group?`<span class="ct-period">${escapeHtml(period)}</span>`:''}
+      </div>
+      ${write?treeButton('add','+',p.i,'Добавить ветвь от «'+name+'»'):''}
+    </div>`);
+  }
+  // Follow the outline of each period instead of enclosing unrelated names.
+  const frames=[];
+  for(const levels of periods.values()) {
+    const bands=new Map();
+    for(const [y,xs] of levels) {
+      const row=[];
+      for(const x of xs.sort((a,b)=>a-b)) {
+        if(row.length && row.at(-1).right===x) row.at(-1).right=x+1;
+        else row.push({left:x,right:x+1});
+      }
+      bands.set(y,row);
+      for(const {left,right} of row) frames.push(`<div class="ct-frame" aria-hidden="true"
+        style="grid-row:${y};margin-left:${pct(left)};width:${pct(right-left)}"></div>`);
+    }
+    for(const [y,row] of bands) for(const band of row) for(const prev of bands.get(y-2)||[]) {
+      const left=Math.max(prev.left,band.left),right=Math.min(prev.right,band.right);
+      if(right>left) frames.push(`<div class="ct-join" aria-hidden="true" style="grid-row:${y-1};margin-left:${pct(left)};width:${pct(right-left)}"></div>`);
+    }
+  }
+  return `<div class="note-block ct-block" data-btype="chronology">
+    <div class="nb-row ct-heading"><strong>${escapeHtml(b.title)}</strong>
+      <button type="button" class="nb-chip" data-tree="fit" hidden>Вместить</button>
+      ${write?treeButton('title','Название')+`<button data-del-block="${b.id}" aria-label="Удалить дерево">×</button>`:''}
+      ${review?treeButton('switch',hideNames?'Скрыть даты':'Скрыть имена'):''}
+    </div>
+    ${write?'<small class="ct-help">Нажмите на запись, чтобы изменить её. Кнопка + продолжает линию или создаёт ещё одну ветвь.</small>':''}
+    <div class="ct-scroll"><div class="ct-map" style="--columns:${width}">
+      ${frames.join('')}${wires.join('')}${labels.join('')}
+    </div></div>
+  </div>`;
+}
+function watchChronologySize(viewport,fit) {
+  const map=viewport.firstElementChild;
+  const button=viewport.parentElement.querySelector('[data-tree=fit]');
+  const width=Number(map.style.getPropertyValue('--columns'))*190;
+  button.hidden=viewport.clientWidth>=width;
+  button.textContent=fit?'100%':'Вместить';
+  map.style.zoom=fit && viewport.clientWidth?Math.min(1,viewport.clientWidth/width):1;
+}
+
+function treeInput(key,label,value='',hint='',extra='') {
+  return `<label>${label}<input class="ege-input" name="${key}" value="${escapeHtml(value)}"
+    placeholder="${escapeHtml(hint)}" ${extra}></label>`;
+}
+
+function treeForm(title,body,save) {
+  notebookDialog(title,`<form class="ct-form">${body}
+    <div role="status"></div><button class="btn btn-primary" type="submit">Сохранить</button>
+    </form>`,(sheet,close)=>{
+    const form=sheet.querySelector('form');
+    function submit(action) {
+      try {
+        save(action,Object.fromEntries(new FormData(form)));
+        close();
+      } catch(e) { form.querySelector('[role=status]').textContent=e.message; }
+    }
+    form.onsubmit=e=>{e.preventDefault();submit('save');};
+    form.querySelectorAll('[data-tree]').forEach(btn=>btn.onclick=()=>submit(btn.dataset.tree));
+    form.querySelector('input[name=name],input[name=title]')?.focus();
+  });
+}
+function startChronology(insert) {
+  treeForm('Хронологическое дерево',`
+    <button type="button" class="btn btn-soft-blue" data-tree="example">Вставить пример с князьями · 1276–1613</button>
+    <small>Или начните свою схему с первой записи.</small>
+    ${treeInput('name','Имя или событие','','Даниил Александрович','required')}
+    ${treeInput('dates','Дата или период','','1276–1303')}
+    ${treeInput('title','Название схемы','','Хронологическое дерево')}`,
+    (action,values)=>{
+      const block=action==='example'?chronologyExample():normalizeChronology({
+        title:values.title.trim(),nodes:[{name:values.name,dates:values.dates,parent:null}]
+      });
+      if(!block) throw Error('Введите имя или событие.');
+      insert([block]);
+    });
+}
+function openChronologyNode(b,action,i,done) {
+  if(action==='title') {
+    treeForm('Название схемы',treeInput('title','Название',b.title,'','required'),(_,values)=>{
+      b.title=values.title.trim()||'Хронологическое дерево';done();
+    });
+    return;
+  }
+  const n=b.nodes[i],editing=action==='edit';
+  const current=editing?n:{};
+  const below=chronologyDescendants(b.nodes,i);
+  const options=b.nodes.map((item,k)=>below.has(k)?'':`<option value="${k}" ${n.parent===k?'selected':''}>
+    ${escapeHtml(item.name+' '+item.dates)}</option>`).join('');
+  const siblings=b.nodes.map((item,k)=>item.parent===n.parent?k:-1).filter(k=>k>=0);
+  const periods=[...new Set(b.nodes.map(item=>item.period).filter(Boolean))];
+  const title=editing?'Изменить запись':action==='above'?'Вставить предшественника':'Продолжить ветвь';
+  treeForm(title,`
+    ${editing?'':`<small>${action==='above'?'Перед':'После'} «${escapeHtml(n.name)}»</small>`}
+    ${treeInput('name','Имя или событие',current.name,'Название','required')}
+    ${treeInput('dates','Дата или период',current.dates,'Например, 1389–1425')}
+    ${editing && n.parent!==null?`<label>Стрелка от<select class="ege-input" name="parent">${options}</select></label>`:''}
+    ${treeInput('period','Общая рамка',current.period,'Название периода','list="ct-periods"')}
+    <datalist id="ct-periods">${periods.map(s=>`<option value="${escapeHtml(s)}"></option>`).join('')}</datalist>
+    <small>Одинаковое название объединяет записи в одну рамку.</small>
+    ${editing?`<div class="nb-row">
+      ${treeButton('above','Вставить перед')}
+      ${i!==siblings[0]?treeButton('left','← Влево'):''}
+      ${i!==siblings.at(-1)?treeButton('right','Вправо →'):''}
+      ${i!==0 || b.nodes.filter(item=>item.parent===0).length===1?treeButton('delete','Удалить запись'):''}
+    </div>`:''}`,(op,values)=>{
+      if(op==='above') {
+        queueMicrotask(()=>openChronologyNode(b,'above',i,done));
+        return;
+      }
+      if(values.parent!==undefined)values.parent=Number(values.parent);
+      const change=editChronology(b.nodes,op==='save'?action:op,i,values);
+      b.nodes=change.nodes;
+      done(change.selected);
+    });
+}
+
+
 // --- src\views\editor.js ---
+
+
+
+
+
+
 
 
 
@@ -5626,17 +6476,9 @@ const FORMULA_SNIPPETS = [
   { label: 'Триг / π', tex: '\\pm\\frac{\\pi}{3} + 2\\pi k, \\; k \\in \\mathbb{Z}' },
   { label: 'Логарифм', tex: '\\log_{2}(x + 1) \\ge 3' }
 ];
-
-const NOTE_BLOCK_TOOLS = [
-  ['h2', 'Раздел', 'H₂'],
-  ['p', 'Абзац', '¶'],
-  ['check', 'Чек-лист', ICONS.check],
-  ['spoiler', 'Спойлер', ICONS.layers],
-  ['formula', 'Формула', '∑']
-];
 function renderTopicNotesEditor(mount, subject, topic, nav, noteIndex) {
   let note = store.getTopicNote(topic.id);
-  let activeBlockId = note?.blocks?.[0]?.id || null;
+  let activeBlockId = note?.blocks?.at(-1)?.id || null;
   let activeCellCoords = null;
   let editingFormulaId = null;
 
@@ -5645,7 +6487,7 @@ function renderTopicNotesEditor(mount, subject, topic, nav, noteIndex) {
     if (navigator.clipboard?.writeText) {
       navigator.clipboard.writeText(promptText).then(() => {
         showToast('Промпт ИИ для конспекта скопирован');
-      });
+      }).catch(() => openPromptReadonlyModal('Промпт ИИ для конспекта', promptText));
     } else {
       openPromptReadonlyModal('Промпт ИИ для конспекта', promptText);
     }
@@ -5668,6 +6510,7 @@ function renderTopicNotesEditor(mount, subject, topic, nav, noteIndex) {
         <div style="display:flex; gap:8px; flex-wrap:wrap; justify-content:center; margin-top:8px;">
           <button class="btn btn-primary btn-sm" id="btn-init-note">Начать конспект</button>
           <button class="btn btn-soft btn-sm" id="empty-note-search">Поиск в конспектах</button>
+          <button class="btn btn-soft-blue btn-sm" id="empty-assistant">✦ Создать с ИИ</button>
           <button class="btn btn-soft-blue btn-sm" id="btn-ai-note-prompt">Промпт для ИИ</button>
           <button class="btn btn-soft btn-sm" id="btn-ai-note-paste">+ Вставить код конспекта</button>
         </div>
@@ -5679,318 +6522,680 @@ function renderTopicNotesEditor(mount, subject, topic, nav, noteIndex) {
       store.ensureTopicNote(topic.id, topic.title);
       renderTopicNotesEditor(mount, subject, topic, nav);
     };
+    mount.querySelector('#empty-assistant').onclick = () => openNoteAssistant({subject,topic,empty:true,
+      apply:result=>store.saveTopicNoteBlocks(topic.id,result,false)});
     mount.querySelector('#empty-note-search').onclick = () => openNoteSearch(nav);
     mount.querySelector('#btn-ai-note-prompt').onclick = copyAiNotePrompt;
     mount.querySelector('#btn-ai-note-paste').onclick = () => openPasteAiNote(false);
     return;
   }
 
-  let blocks = structuredClone(note.blocks || []);
 
-  const persistSilent = () => {
-    store.saveTopicNoteBlocks(topic.id, blocks, true);
-  };
-
-  const insertImageFile = async (file) => {
-    if (!file || !file.type.startsWith('image/')) return;
-    try {
-      showToast('Сжатие и сохранение в IndexedDB...');
-      const mediaId = await store.saveImageFromFile(file);
-      const imgBlock = {
-        id: uid('imgb'),
-        type: 'image',
-        mediaId,
-        caption: ''
-      };
-      const curIdx = blocks.findIndex((b) => b.id === activeBlockId);
-      if (curIdx >= 0) blocks.splice(curIdx + 1, 0, imgBlock);
-      else blocks.push(imgBlock);
-      activeBlockId = imgBlock.id;
-      persistSilent();
-      redraw();
-      showToast('Изображение сохранено в IndexedDB');
-    } catch (err) {
-      showToast(`Ошибка загрузки: ${err.message}`);
+  let blocks=structuredClone(note.blocks);
+  const history=noteHistory(blocks);
+  const folded=new Set(), revealed=new Set(), hiddenColumns=new Map();
+  const fittedTrees=new Set();
+  const treeSizes=new ResizeObserver(entries=>{
+    for(const {target} of entries) {
+      if(!target.isConnected) continue;
+      const b=blocks[+target.closest('.nb-block').dataset.index];
+      if(b) watchChronologySize(target,fittedTrees.has(b.id));
     }
-  };
+  });
+  let mode='write', settings=notebookSettings(), savedRange=null, dragIndex=-1;
+  let outline=false, reference=null, slash=null;
+  const get=s=>mount.querySelector(s);
+  const active=()=>blocks.find(b=>b.id===activeBlockId);
+  const index=()=>blocks.findIndex(b=>b.id===activeBlockId);
+  const canvas=()=>get('#editor-canvas');
+  const writing=()=>mode==='write';
+  const fields='.cell-editable,.note-editable[data-field="html"]';
+  const scratchPanel=()=>get('.nb-scratch');
+  const button=(key,label,title=label)=>`<button type="button" class="tool-btn" data-tool="${key}" title="${escapeHtml(title)}" aria-label="${escapeHtml(title)}">${label}</button>`;
+  const markers=()=>settings.markers.map(([k,label,color])=>button('mark-'+k,
+    `<span class="callout-dot" style="background:${color}"></span>`,label)).join('');
+  const formatting=()=>button('bold','<b>B</b>','Жирный')+button('italic','<i>I</i>','Курсив')+
+    button('underline','<u>U</u>','Подчеркнуть')+button('erase','T×','Очистить форматирование')+markers();
+  const selectionTools=()=>button('assistant','✦ ИИ')+button('gap','Пропуск')+button('comment','На поля')+formatting();
 
-  const redraw = (focusBlockId = null) => {
-    const scrollPositions = Array.from(mount.querySelectorAll('.editor-toolbar, .toolbar-row'),
-      bar => [bar.scrollLeft, bar.scrollTop]);
-    mount.innerHTML = `
-      <div style="display:flex; align-items:center; justify-content:space-between; gap:8px; margin-bottom:10px; flex-wrap:wrap;">
-        <span style="font-size:12.5px; color:var(--text-secondary);">
-          Поддерживается вставка скриншотов/карт из буфера (Ctrl+V / Вставить) прямо в конспект
-        </span>
-        <div style="display:flex; gap:6px;">
-          <button type="button" class="btn btn-soft btn-sm" id="btn-top-ai-prompt">
-            <span style="width:14px;height:14px;display:inline-flex;">${ICONS.copy}</span>
-            <span>Промпт ИИ</span>
-          </button>
-          <button type="button" class="btn btn-soft-blue btn-sm" id="btn-top-ai-paste">
-            <span style="width:14px;height:14px;display:inline-flex;">${ICONS.code}</span>
-            <span>+ Код ИИ</span>
-          </button>
+  function updateHistory() {
+    for(const k of ['undo','redo']) {
+      const btn=get('[data-tool="'+k+'"]');
+      if(btn) btn.disabled=!history.can(k==='redo');
+    }
+  }
+  function persistSilent(key) {
+    history.record(blocks,key);
+    store.saveTopicNoteBlocks(topic.id,blocks,true);
+    updateHistory();
+  }
+  function commit(focus) {
+    persistSilent();
+    redraw(focus);
+  }
+  function undo(redo=false) {
+    const next=history.step(redo);
+    if(!next) return;
+    blocks=next;
+    if(!active()) activeBlockId=blocks[0]?.id;
+    editingFormulaId=null;
+    store.saveTopicNoteBlocks(topic.id,blocks,true);
+    redraw(activeBlockId);
+  }
+  function insert(items) {
+    syncActiveDomContent();
+    const at=index();
+    const replace=slash && slash===activeBlockId;
+    if(replace) slash=null;
+    if(active()?.type==='h2') folded.delete(activeBlockId);
+    blocks.splice(at<0?blocks.length:at+Number(!replace),Number(replace),...items);
+    activeBlockId=items[0].id;
+    commit(activeBlockId);
+  }
+  async function insertImageFile(file) {
+    if(!file?.type.startsWith('image/')) return;
+    try {
+      const mediaId=await store.saveImageFromFile(file);
+      if(mount.isConnected && writing()) insert([{id:uid('imgb'),type:'image',mediaId,caption:''}]);
+    } catch(e) {showToast(e.message);}
+  }
+
+  function toolbar() {
+    if(!writing()) return '<div class="editor-toolbar" hidden></div>';
+    return `<div class="editor-toolbar" role="group" aria-label="Инструменты конспекта">
+      <div class="toolbar-row">
+        ${button('insert','＋ Вставить','Вставить блок или команду /')}${button('undo','↶','Отменить')}${button('redo','↷','Повторить действие')}
+        ${button('assistant','✦ ИИ')}${settings.pins.map(k=>button(k,notebookTools[k].split(' · ')[0],notebookTools[k])).join('')}
+        <span class="tool-divider"></span>${formatting()}${button('gap','Пропуск')}${button('comment','На поля')}
+      </div>
+      <div class="toolbar-row">
+        ${button('outline','План')}${button('search','Поиск')}${button('collection','Подборка')}
+        <span class="tool-divider"></span>
+        ${PARAGRAPH_HIGHLIGHTS.map(hl=>button('hl-'+hl.key,`<span class="callout-dot" style="background:${hl.dot}"></span><span class="toolbar-full-label">${hl.label.split(' / ')[0]}</span><span class="rail-label">${hl.label.split(' / ')[0]}</span>`,hl.label)).join('')}
+        ${button('settings','⚙','Настроить панель и маркеры')}
+      </div>
+      <input type="file" id="note-img-input" accept="image/*" hidden>
+    </div>`;
+  }
+
+  function renderCanvas() {
+    let collapsed=false;
+    const counters=[];
+    return blocks.map((b,i)=>{
+      const heading=['h1','h2'].includes(b.type);
+      if(heading) collapsed=false;
+      const hidden=collapsed || (mode==='brief' && !heading && !b.highlight && b.type!=='formula' &&
+        !/inline-marker-|note-gap/.test(JSON.stringify(b)));
+      if(b.type==='h2') collapsed=folded.has(b.id);
+      const depth=b.indent||0;
+      counters.length=b.list?depth+1:0;
+      if(b.list) counters[depth]=b.list==='ol'?(counters[depth]||0)+1:0;
+      const view=b.type==='spoiler' && !writing()?{...b,open:revealed.has(b.id)}:b;
+      const content=b.type==='chronology' ? renderChronology(b,mode,hiddenColumns.get(b.id)) :
+        ['timeline','chain','columns'].includes(b.type) ? renderStudyBlock(b,mode,hiddenColumns.get(b.id)) :
+        renderBlockHtml(view,editingFormulaId);
+      return `<section class="nb-block${b.list?' nb-list':''}" data-index="${i}" ${hidden?'hidden':''} style="--indent:${depth}">
+        ${writing()?`<button class="nb-handle" draggable="true" data-move="${i}" title="Переместить блок" aria-label="Переместить блок">⠿</button>`:''}
+        ${b.type==='h2'?`<button class="nb-fold" aria-expanded="${!collapsed}" data-fold="${i}" title="Свернуть или раскрыть раздел">${collapsed?'▸':'▾'}</button>`:''}
+        ${b.list?`<span class="nb-bullet">${b.list==='ol'?counters[depth]+'.':'•'}</span>`:''}
+        ${content}
+        ${(b.comments||[]).map((c,n)=>`<aside class="nb-comment"><small>${escapeHtml(c.quote)}</small>${escapeHtml(c.text)}
+          ${writing()?`<button data-comment="${n}" aria-label="Удалить заметку">×</button>`:''}</aside>`).join('')}
+      </section>`;
+    }).join('');
+  }
+
+  function redraw(focusBlockId=null) {
+    treeSizes.disconnect();
+    const scroll=[...mount.querySelectorAll('.editor-toolbar,.toolbar-row')].map(x=>[x.scrollLeft,x.scrollTop]);
+    const draft=scratchPanel();
+    const ref=get('.nb-source');
+    savedRange=null;slash=null;activeCellCoords=null;
+    const side=writing() && store.sideNoteTools;
+    mount.innerHTML=`<div class="nb-header">
+      <div class="nb-modes">${Object.entries(notebookModes).map(([k,label])=>`<button data-mode="${k}" aria-pressed="${k===mode}">${label}</button>`).join('')}</div>
+      <div class="nb-row">${writing()?button('copy','Промпт ИИ')+button('paste','+ Код ИИ')+button('scratch','Черновик')+button('source','Источник'):
+        button('outline','План')+button('collection','Подборка')+button('search','Поиск')}${button('print','PDF')}</div>
+      </div>
+      <div class="nb-work${outline?' with-outline':''}${reference?' with-source':''}">
+        ${outline?'<aside class="nb-outline"></aside>':''}
+        ${reference?'<div class="nb-source"></div>':''}
+        <div class="editor-shell ${side?'editor-side':''} nb-${mode}" id="editor-paste-zone" style="${settings.markers.map(([k,,color])=>'--mark-'+k+':'+color).join(';')}">
+          ${toolbar()}
+          <div class="editor-blocks" id="editor-canvas">${renderCanvas()}</div>
+          <div class="editor-footer">${writing()?`<span>${blocks.length} блоков · / для вставки</span><button id="btn-clear-note">Очистить конспект темы</button>`:
+            mode==='review'?'Нажмите на пропуск, чтобы открыть ответ.':''}</div>
         </div>
       </div>
-
-      <div class="editor-shell${store.sideNoteTools ? ' editor-side' : ''}" id="editor-paste-zone">
-        <div class="editor-toolbar" role="group" aria-label="Инструменты конспекта">
-          <div class="toolbar-row">
-            <button type="button" class="tool-btn note-tool" id="note-outline" aria-label="План конспекта">
-              <span class="rail-symbol" aria-hidden="true">${ICONS.layers}</span>
-              <span>План<span class="toolbar-full-label"> конспекта</span></span>
-            </button>
-            <button type="button" class="tool-btn note-tool" id="note-search" aria-label="Поиск в конспектах">Поиск</button>
-            <span class="tool-divider"></span>
-            ${NOTE_BLOCK_TOOLS.map(([type, label, icon]) => `
-              <button type="button" class="tool-btn" data-add-block="${type}" aria-label="Добавить блок «${label}»">
-                <span class="rail-symbol" aria-hidden="true">${icon}</span>
-                <span><span class="toolbar-plus">+ </span>${label}</span>
-              </button>`).join('')}
-            <button type="button" class="tool-btn" data-add-block="table">
-              <span style="width:13px;height:13px;display:inline-flex;">${ICONS.table}</span>
-              <span>Таблица</span>
-            </button>
-            <label class="tool-btn" style="cursor:pointer;" title="Добавить карту, чертёж или схему в IndexedDB">
-              <span style="width:14px;height:14px;display:inline-flex;">${ICONS.image}</span>
-              <span>Фото</span>
-              <input type="file" id="note-img-input" accept="image/*" style="display:none;" />
-            </label>
-
-            <span class="tool-divider"></span>
-
-            <button type="button" class="tool-btn" data-cmd="bold" title="Жирный"><b>B</b></button>
-            <button type="button" class="tool-btn" data-cmd="italic" title="Курсив"><i>I</i></button>
-            <button type="button" class="tool-btn" data-cmd="underline" title="Подчёркнутый"><u>U</u></button>
-
-            <span class="tool-divider"></span>
-
-            <button type="button" class="tool-btn" data-inline-hl="inline-marker-yellow" title="Выделить выбранные слова жёлтым">
-              <span class="callout-dot" style="background:#FACC15;"></span>
-            </button>
-            <button type="button" class="tool-btn" data-inline-hl="inline-marker-blue" title="Выделить выбранные слова голубым">
-              <span class="callout-dot" style="background:#60A5FA;"></span>
-            </button>
-            <button type="button" class="tool-btn" data-inline-hl="inline-marker-pink" title="Выделить выбранные слова розовым">
-              <span class="callout-dot" style="background:#F472B6;"></span>
-            </button>
-          </div>
-
-          <!-- Row 2: Whole-Paragraph Highlighting -->
-          <div class="toolbar-row">
-            <span class="toolbar-heading">
-              Абзац<span> целиком</span>
-            </span>
-            ${PARAGRAPH_HIGHLIGHTS.map(
-              (hl) => `
-              <button type="button" class="tool-btn" data-para-hl="${hl.key}" data-para-badge="${hl.badge}" title="${hl.label}" aria-label="Абзац — ${hl.label}">
-                <span class="callout-dot" style="background:${hl.dot};"></span>
-                <span class="toolbar-full-label">${hl.label}</span>
-                <span class="rail-label">${hl.key === 'amber' ? 'Термин' : hl.label.split(' / ')[0]}</span>
-              </button>
-            `
-            ).join('')}
-          </div>
-        </div>
-
-        <!-- Blocks Canvas -->
-        <div class="editor-blocks" id="editor-canvas">
-          ${blocks.map((b) => renderBlockHtml(b, editingFormulaId)).join('')}
-        </div>
-
-        <div class="editor-footer">
-          <span>IndexedDB автосохранение · Блоков: ${blocks.length}</span>
-          <button type="button" style="color:var(--ios-red); font-size:12.5px; font-weight:500;" id="btn-clear-note">Очистить конспект темы</button>
-        </div>
-      </div>
-    `;
-
+      <div class="nb-float" hidden>${selectionTools()}</div><div class="nb-menu" hidden></div>`;
+    if(draft && writing()) mount.append(draft);
+    if(reference && get('.nb-source')) get('.nb-source').replaceWith(ref||reference);
     updateNoteViewport(mount.closest('#view-root'));
-    mount.querySelectorAll('.editor-toolbar, .toolbar-row').forEach((bar, i) => {
-      if (scrollPositions[i]) bar.scrollTo(...scrollPositions[i]);
-    });
+    mount.querySelectorAll('.editor-toolbar,.toolbar-row').forEach((el,i)=>{if(scroll[i]) el.scrollTo(...scroll[i]);});
+    updateHistory();
+    decorate();
     bindEditorEvents(focusBlockId);
-  };
+  }
 
-  function bindEditorEvents(focusBlockId) {
-    mount.querySelector('#note-outline').onclick = () => openNoteSearch(nav, subject, topic, jumpToBlock);
-    mount.querySelector('#note-search').onclick = () => openNoteSearch(nav);
-    mount.querySelector('#btn-top-ai-prompt').onclick = copyAiNotePrompt;
-    mount.querySelector('#btn-top-ai-paste').onclick = () => openPasteAiNote(true);
 
-    mount.querySelector('#note-img-input')?.addEventListener('change', (e) => {
-      const file = e.target.files?.[0];
-      if (file) insertImageFile(file);
-    });
-
-    // Clipboard image paste anywhere inside editor
-    mount.querySelector('#editor-paste-zone')?.addEventListener('paste', (e) => {
-      const items = e.clipboardData?.items || [];
-      for (const item of items) {
-        if (item.type.startsWith('image/')) {
-          e.preventDefault();
-          const file = item.getAsFile();
-          if (file) insertImageFile(file);
-          return;
+  function decorate() {
+    canvas().querySelectorAll('.ct-scroll').forEach(el=>treeSizes.observe(el));
+    if(!writing()) {
+      canvas().querySelectorAll('[contenteditable]').forEach(x=>x.contentEditable='false');
+      canvas().querySelectorAll('[data-edit-formula]').forEach(x=>x.removeAttribute('data-edit-formula'));
+      const walker=document.createTreeWalker(canvas(),NodeFilter.SHOW_TEXT);
+      const links=[];
+      while(walker.nextNode()) if(walker.currentNode.data.includes('[[')) links.push(walker.currentNode);
+      for(const node of links) {
+        const parts=node.data.split(/(\[\[[^\]]+\]\])/g);
+        node.replaceWith(...parts.map(str=>{
+          if(!str.startsWith('[[')) return str;
+          const link=document.createElement('button');link.className='nb-link';
+          link.dataset.topic=str.slice(2,-2);link.textContent=link.dataset.topic;return link;
+        }));
+      }
+    }
+    for(const wrap of canvas().children) {
+      const b=blocks[+wrap.dataset.index];
+      if(b.type==='image') {
+        if(writing()) wrap.querySelector('figure').insertAdjacentHTML('beforeend',button('annotate','Разметка и распознавание'));
+        if(mode==='review') for(const [x,y,w,h] of b.masks||[]) {
+          const mask=document.createElement('button');
+          mask.className='nb-mask';mask.textContent='?';mask.title='Открыть ответ';
+          mask.style.cssText=`left:${100*x}%;top:${100*y}%;width:${100*w}%;height:${100*h}%`;
+          wrap.querySelector('figure>div').append(mask);
         }
       }
+      if(b.type==='table' && mode==='review') {
+        const cells=wrap.querySelectorAll('.cell-editable');
+        const bar=document.createElement('div');bar.className='nb-row';
+        b.rows[0].forEach((cell,c)=>{
+          const btn=document.createElement('button');btn.className='nb-chip';
+          btn.textContent='Скрыть '+(b.hasHeader && noteText(cell.html) || 'столбец '+(c+1));
+          btn.onclick=()=>{
+            const hide=btn.getAttribute('aria-pressed')!=='true';
+            btn.setAttribute('aria-pressed',String(hide));
+            btn.textContent=(hide?'Показать ':'Скрыть ')+(b.hasHeader && noteText(cell.html) || 'столбец '+(c+1));
+            for(const x of cells) if(+x.dataset.c===c && (!b.hasHeader||+x.dataset.r)) {
+              x.classList.toggle('nb-conceal',hide);x.classList.remove('nb-shown');
+            }
+          };bar.append(btn);
+        });
+        wrap.querySelector('.adv-table-card').prepend(bar);
+      }
+    }
+    if(mode==='review') for(const x of canvas().querySelectorAll('.note-gap,.nb-conceal')){
+      x.tabIndex=0;
+      x.onkeydown=e=>{if(['Enter',' '].includes(e.key)){e.preventDefault();x.click();}};
+    }
+    updateOutline();
+  }
+  function updateOutline() {
+    const box=get('.nb-outline');
+    if(!box) return;
+    box.innerHTML=`<div class="study-heading"><b>План</b>${button('outline','×','Закрыть план')}</div>`+
+      blocks.map((b,i)=>['h1','h2'].includes(b.type)?`<button data-jump="${i}">${escapeHtml(noteText(b.html)||'Без названия')}</button>`:'').join('');
+    highlightHeading();
+  }
+  function highlightHeading(){
+    const box=get('.nb-outline');
+    if(!box) return;
+    const items=[...box.querySelectorAll('[data-jump]')];
+    const current=items.filter(x=>canvas().children[x.dataset.jump].getBoundingClientRect().top<200).at(-1)||items[0];
+    for(const x of items) x.classList.toggle('current',x===current);
+  }
+  function go(t,i=0) {
+    if(!t) return showToast('Тема не найдена в этом предмете');
+    if(t.id===topic.id) return jumpToBlock(i);
+    store.setActiveTopic(subject.id,t.id,true);
+    nav.openSubject(subject.id,'notes',{noteIndex:i});
+  }
+  function jumpToBlock(i) {
+    if(!blocks[i]) return;
+    activeBlockId=blocks[i].id;
+    const parent=blocks.slice(0,i).reverse().find(b=>['h1','h2'].includes(b.type));
+    folded.delete(parent?.id);
+    if(mode==='brief') mode='read';
+    if(blocks[i].type==='spoiler' && mode!=='review') {
+      if(writing()) blocks[i].open=true;
+      else revealed.add(blocks[i].id);
+    }
+    redraw();
+    requestAnimationFrame(()=>{
+      if(!mount.isConnected) return;
+      const el=canvas().children[i];
+      if(!el)return;
+      const offset=mount.closest('#view-root').querySelector('.ios-topbar').offsetHeight+
+        (get('.editor-side')?0:get('.editor-toolbar').offsetHeight)+12;
+      window.scrollBy({top:el.getBoundingClientRect().top-offset,behavior:'instant'});
+      el.classList.add('note-hit');setTimeout(()=>el.classList.remove('note-hit'),1700);
     });
+  }
 
-    mount.querySelectorAll('button.tool-btn').forEach((btn) => {
-      btn.addEventListener('pointerdown', (e) => {
-        if (e.pointerType === 'touch') e.preventDefault();
-      });
-      btn.addEventListener('mousedown', (e) => e.preventDefault());
-    });
-
-    mount.querySelectorAll('[data-cmd]').forEach((btn) => {
-      btn.addEventListener('click', () => {
-        document.execCommand(btn.getAttribute('data-cmd'), false, null);
-        syncActiveDomContent();
-      });
-    });
-
-    mount.querySelectorAll('[data-inline-hl]').forEach((btn) => {
-      btn.addEventListener('click', () => {
-        const cls = btn.getAttribute('data-inline-hl');
-        const sel = window.getSelection();
-        if (!sel || sel.isCollapsed) {
-          showToast('Выделите слово в тексте (для целого абзаца используйте кнопки ниже)');
-          return;
+  function rangeField(r) {
+    const node=r?.commonAncestorContainer;
+    const el=(node?.nodeType===1?node:node?.parentElement)?.closest(fields);
+    return el && canvas().contains(el)?el:null;
+  }
+  function rememberSelection() {
+    if(!mount.isConnected || !writing()) return;
+    const sel=getSelection(), bar=get('.nb-float');
+    const r=sel.rangeCount && sel.getRangeAt(0);
+    if(!r || !rangeField(r)) {bar.hidden=true;return;}
+    savedRange=r.cloneRange();
+    bar.hidden=r.collapsed || !r.toString().trim();
+    if(!bar.hidden) position(bar,r.getBoundingClientRect());
+  }
+  function position(el,rect) {
+    const vp=window.visualViewport;
+    const top=(vp?.offsetTop||0)+6;
+    el.style.left=Math.max(6,Math.min(innerWidth-el.offsetWidth-6,rect.left))+'px';
+    const bottom=top+(vp?.height||innerHeight)-12;
+    const below=rect.bottom+6;
+    const above=rect.top-el.offsetHeight-9;
+    el.style.top=Math.max(top,Math.min(bottom-el.offsetHeight,above>=top?above:below))+'px';
+  }
+  function restoreRange(range=savedRange) {
+    const field=rangeField(range);
+    if(!field) return false;
+    field.focus({preventScroll:true});
+    const sel=getSelection();sel.removeAllRanges();sel.addRange(range);
+    return true;
+  }
+  function format(key) {
+    const r=savedRange,field=rangeField(r);
+    if(!field || (r.collapsed && !['bold','italic','underline'].includes(key))) return showToast('Выделите текст в одном абзаце или ячейке');
+    restoreRange(r);
+    if(['bold','italic','underline'].includes(key)) document.execCommand(key);
+    else {
+      const wrapper=document.createElement('span');
+      wrapper.className=key==='gap'?'note-gap':'inline-marker-'+key.slice(5);
+      const fragment=r.extractContents();
+      wrapper.append(fragment);
+      const replacement=key==='erase'?document.createTextNode(wrapper.textContent):wrapper;
+      // Split formatting ancestors so that erasing part of a mark really removes its style.
+      if(key==='erase' || key.startsWith('mark-')) {
+        const end=document.createRange();end.selectNodeContents(field);end.setStart(r.startContainer,r.startOffset);
+        const tail=end.extractContents();
+        field.append(replacement,tail);
+      } else r.insertNode(replacement);
+      r.setStartAfter(replacement);r.collapse(true);restoreRange(r);
+    }
+    syncActiveDomContent();persistSilent();get('.nb-float').hidden=true;
+  }
+  function assistant(image) {
+    const range=!image && savedRange?.cloneRange();
+    const selected=range && rangeField(range) && !range.collapsed;
+    const target=selected?blocks[+rangeField(range).closest('.nb-block').dataset.index]:active();
+    const source=image?'':selected?range.toString():blocks.map(blockText).filter(Boolean).join('\n\n');
+    openNoteAssistant({subject,topic,image,source,canReplace:!!selected,apply(items,replace) {
+      if(!mount.isConnected || !blocks.includes(target)) throw Error('Откройте конспект заново.');
+      activeBlockId=target.id;
+      if(replace) {
+        const field=rangeField(range);
+        if(!field) throw Error('Выделение изменилось. Вставьте результат ниже.');
+        if(items.length===1 && items[0].type==='p') {
+          range.deleteContents();range.insertNode(range.createContextualFragment(items[0].html));
+          syncActiveDomContent();commit(target.id);return;
         }
-        document.execCommand(
-          'insertHTML',
-          false,
-          `<span class="${cls}">${escapeHtml(sel.toString())}</span>`
-        );
-        syncActiveDomContent();
+        if(!['p','h2'].includes(target.type)) throw Error('Для нескольких блоков выберите «Вставить ниже».');
+        const before=document.createRange(),after=document.createRange(),tmp=document.createElement('div');
+        before.selectNodeContents(field);after.selectNodeContents(field);
+        before.setEnd(range.startContainer,range.startOffset);after.setStart(range.endContainer,range.endOffset);
+        const html=r=>{tmp.replaceChildren(r.cloneContents());return tmp.innerHTML;};
+        const left=html(before),right=html(after);
+        blocks.splice(index(),1,...(noteText(left)||target.comments?.length?[{...target,html:left}]:[]),...items,
+          ...(noteText(right)?[{type:'p',id:uid('blk'),html:right}]:[]));
+        activeBlockId=items[0].id;commit(activeBlockId);
+      } else insert(items);
+    }});
+  }
+  function chooseText(key) {
+    const r=savedRange?.cloneRange();
+    const symbols='→ ← ↔ ⇒ ⇔ ↑ ↓ ≠ ≈ ≥ ≤ ± × ÷ √ ∞ ∈ ∉ ⊂ ∩ ∪ Δ π α β γ ° ² ³ ½ №'.split(' ');
+    const choices=key==='link'?subject.topics.map(t=>t.title):symbols;
+    notebookDialog(key==='link'?'Ссылка на тему':'Символы',`<div class="nb-row">${choices.map((x,i)=>`<button class="nb-chip" data-pick="${i}">${escapeHtml(x)}</button>`).join('')}</div>`,(sheet,close)=>{
+      sheet.querySelectorAll('[data-pick]').forEach(btn=>btn.onclick=()=>{
+        close();
+        const value=choices[btn.dataset.pick],str=key==='link'?'[['+value+']]':value;
+        if(!restoreRange(r)) return insert([{id:uid('blk'),type:'p',html:escapeHtml(str)}]);
+        document.execCommand('insertText',false,str);syncActiveDomContent();persistSilent();
       });
     });
+  }
+  function addComment() {
+    const b=active(),quote=savedRange?.toString()||blockText(b).slice(0,100);
+    notebookDialog('Заметка на полях',`<small>${escapeHtml(quote)}</small><textarea rows="3" class="ege-input" placeholder="Что нужно уточнить?"></textarea>
+      <button class="btn btn-primary" data-save>Добавить</button>`,(sheet,close)=>{
+        sheet.querySelector('textarea').focus();
+        sheet.querySelector('[data-save]').onclick=()=>{
+          const text=sheet.querySelector('textarea').value.trim();if(!text) return;
+          (b.comments??=[]).push({text,quote});close();commit();
+        };
+      });
+  }
 
-    mount.querySelectorAll('[data-para-hl]').forEach((btn) => {
-      btn.addEventListener('click', () => {
-        const targetId = activeBlockId || blocks.find((b) => b.type === 'p' || b.type === 'h2')?.id;
-        const blk = blocks.find((b) => b.id === targetId);
-        if (!blk || ['table', 'formula', 'image', 'spoiler'].includes(blk.type)) {
-          showToast('Поставьте курсор в обычный текстовый абзац для выделения');
-          return;
+
+  function sourcePanel() {
+    if(reference){reference=null;redraw();return;}
+    const input=document.createElement('input');input.type='file';input.accept='image/*,application/pdf';
+    input.onchange=()=>{
+      const file=input.files[0];if(!file) return;
+      reference=document.createElement('aside');reference.className='nb-source';
+      const url=URL.createObjectURL(file);
+      const media=document.createElement(file.type==='application/pdf'?'iframe':'img');
+      media.src=url;media.title=file.name;
+      reference.innerHTML=`<div class="study-heading"><b>Источник</b>${button('source','×','Убрать источник')}</div>`;
+      reference.append(media);redraw();
+      const observer=new MutationObserver(()=>{
+        if(!reference?.isConnected || media.parentNode!==reference){URL.revokeObjectURL(url);observer.disconnect();}
+      });
+      observer.observe(document.getElementById('app'),{childList:true,subtree:true});
+    };
+    input.click();
+  }
+  function showInsert(query='') {
+    const menu=get('.nb-menu');
+    const choices=Object.entries(notebookTools).filter(([,label])=>label.toLowerCase().includes(query.toLowerCase()));
+    menu.innerHTML=choices.map(([k,label])=>button(k,label)).join('');
+    menu.hidden=!choices.length;
+    if(menu.hidden)return;
+    menu.firstElementChild.classList.add('current');
+    const rect=slash && savedRange?.getBoundingClientRect() || get('[data-tool="insert"]').getBoundingClientRect();
+    position(menu,rect);
+  }
+  function runTool(key) {
+    get('.nb-menu').hidden=true;
+    if(key==='chronology') return startChronology(insert);
+    if(slash && Object.hasOwn(notebookTools,key)) {
+      const field=rangeField(savedRange);
+      if(field && field.textContent.startsWith('/')) {
+        field.replaceChildren();active().html='';placeCaretAtEnd(field);savedRange=getSelection().getRangeAt(0).cloneRange();
+      }
+    } else slash=null;
+    const b=active();
+    switch(key) {
+      case 'outline':
+        if(innerWidth<960) return openNoteSearch(nav,subject,topic,jumpToBlock);
+        outline=!outline;redraw();return;
+      case 'search':return openNoteSearch(nav);
+      case 'collection':return noteCollection(subject,topic,settings,go);
+      case 'print':return printNote();
+      case 'insert':return showInsert();
+      case 'copy':return copyAiNotePrompt();
+      case 'paste':return openPasteAiNote(true);
+      case 'assistant':return assistant();
+      case 'comment':return addComment();
+      case 'undo':return undo();
+      case 'redo':return undo(true);
+      case 'settings':return editNotebookSettings(settings,()=>{settings=notebookSettings();redraw();});
+      case 'image':return get('#note-img-input').click();
+      case 'source':return sourcePanel();
+      case 'scratch':return scratchPanel()?scratchPanel().remove():notebookScratch(mount,topic,insert);
+      case 'template':return noteTemplates(blocks,insert);
+      case 'symbol':case 'link':slash=null;return chooseText(key);
+      case 'annotate':return editNoteImage(canvas().children[index()].querySelector('img'),b,
+        data=>{Object.assign(b,data);commit();},assistant);
+    }
+    if(key.startsWith('hl-')) {
+      if(!['p','check','h2'].includes(b?.type)) return showToast('Поставьте курсор в абзац');
+      const hl=PARAGRAPH_HIGHLIGHTS.find(h=>h.key===key.slice(3));
+      b.highlight=hl.key;b.label=hl.badge;commit(b.id);return;
+    }
+    if(!Object.hasOwn(notebookTools,key)) return format(key);
+    if(['ol','ul'].includes(key) && b?.type==='p' && !slash) {
+      b.list=b.list===key?'':key;b.indent=0;commit(b.id);return;
+    }
+    let item=createStudyBlock(key)||{type:key,id:uid('blk'),html:''};
+    if(key==='table') item=createDefaultTableBlock();
+    if(key==='spoiler') Object.assign(item,{title:'',open:true});
+    if(key==='formula'){item.latex='';editingFormulaId=item.id;}
+    insert([item]);
+  }
+
+  async function printNote() {
+    const copy=canvas().cloneNode(true);
+    copy.id='nb-print';copy.classList.add('nb-read');
+    copy.style.cssText=get('.editor-shell').style.cssText;
+    copy.querySelectorAll('button:not(.nb-link),.adv-table-bar,.nb-grid .nb-row .nb-chip,input,.formula-card [data-insert-tex]').forEach(x=>x.remove());
+    copy.querySelectorAll('[contenteditable]').forEach(x=>x.contentEditable='false');
+    const urls=[];
+    try {
+      for(const img of copy.querySelectorAll('img[data-media]')) {
+        const blob=await store.getImage(img.dataset.media);
+        if(!blob) throw Error('Одно из изображений недоступно.');
+        img.src=URL.createObjectURL(blob);urls.push(img.src);
+      }
+      // Measure before print styles hide the live canvas.
+      for(const chart of copy.querySelectorAll('.ct-map')) {
+        const live=canvas().querySelector('[data-index="'+chart.closest('.nb-block').dataset.index+'"] .ct-map');
+        if(live?.offsetWidth) {
+          chart.style.width=live.offsetWidth+'px';
+          chart.style.zoom=Math.min(1,670/live.offsetWidth,925/live.offsetHeight);
         }
-        syncActiveDomContent();
-        blk.highlight = btn.getAttribute('data-para-hl');
-        blk.label = btn.getAttribute('data-para-badge');
-        persistSilent();
-        redraw(blk.id);
-      });
-    });
+      }
+      document.body.append(copy);
+      await Promise.all([...copy.querySelectorAll('img')].map(img=>img.decode()));
+      window.print();
+    } catch(e) {showToast(e.message);}
+    finally {copy.remove();urls.forEach(url=>URL.revokeObjectURL(url));}
+  }
 
-    // Add blocks (h2, p, check, spoiler, formula, table)
-    mount.querySelectorAll('[data-add-block]').forEach((btn) => {
-      btn.addEventListener('click', () => {
-        syncActiveDomContent();
-        const btype = btn.getAttribute('data-add-block');
-        let newBlk;
-        if (btype === 'table') {
-          newBlk = createDefaultTableBlock();
-        } else if (btype === 'check') {
-          newBlk = { id: uid('blk'), type: 'check', checked: false, html: '' };
-        } else if (btype === 'spoiler') {
-          newBlk = {
-            id: uid('sp'),
-            type: 'spoiler',
-            open: true,
-            title: 'Вопрос или термин для самопроверки',
-            html: ''
-          };
-        } else if (btype === 'formula') {
-          const fid = uid('frm');
-          newBlk = { id: fid, type: 'formula', latex: '\\frac{a}{b} = c' };
-          editingFormulaId = fid;
-        } else {
-          newBlk = { id: uid('blk'), type: btype, highlight: '', label: '', html: '' };
-        }
-
-        const curIdx = blocks.findIndex((b) => b.id === activeBlockId);
-        if (curIdx >= 0) blocks.splice(curIdx + 1, 0, newBlk);
-        else blocks.push(newBlk);
-
-        activeBlockId = newBlk.id;
-        persistSilent();
-        redraw(newBlk.id);
-      });
-    });
-
-    // Editable text blocks
-    mount.querySelectorAll('.note-editable').forEach((ed) => {
-      const bid = ed.getAttribute('data-bid');
-      const field = ed.getAttribute('data-field') || 'html';
-
-      ed.addEventListener('focus', () => {
-        activeBlockId = bid;
-        activeCellCoords = null;
-      });
-
-      ed.addEventListener('input', () => {
-        const blk = blocks.find((b) => b.id === bid);
-        if (!blk) return;
-        if (field === 'title' || field === 'caption') {
-          blk[field] = ed.textContent;
-        } else {
-          blk.html = ed.innerHTML;
-        }
-        persistSilent();
-      });
-
-      ed.addEventListener('keydown', (e) => {
-        if (field !== 'html') return;
-        const curBlk = blocks.find((b) => b.id === bid);
-        if (curBlk?.type === 'spoiler') return; // Allow multiline inside spoiler body
-
-        if (e.key === 'Enter' && !e.shiftKey) {
-          e.preventDefault();
-          syncActiveDomContent();
-          const curIdx = blocks.findIndex((b) => b.id === bid);
-          const nextType = curBlk?.type === 'check' ? 'check' : 'p';
-          const created = {
-            id: uid('blk'),
-            type: nextType,
-            checked: false,
-            highlight: '',
-            label: '',
-            html: ''
-          };
-          blocks.splice(curIdx + 1, 0, created);
-          activeBlockId = created.id;
-          persistSilent();
-          redraw(created.id);
-        } else if (e.key === 'Backspace' && ed.textContent.trim() === '' && blocks.length > 1) {
-          const curIdx = blocks.findIndex((b) => b.id === bid);
-          if (curIdx > 0) {
-            e.preventDefault();
-            const prevId = blocks[curIdx - 1].id;
-            blocks.splice(curIdx, 1);
-            activeBlockId = prevId;
-            persistSilent();
-            redraw(prevId);
+  function moveDialog(i) {
+    const end=sectionEnd(blocks,i);
+    notebookDialog(blocks[i].type==='h2'?'Переместить раздел':'Переместить блок',
+      `<div class="nb-row">${i?'<button class="btn btn-soft" data-step="-1">↑ Выше</button>':''}
+      ${end<blocks.length?'<button class="btn btn-soft" data-step="1">↓ Ниже</button>':''}</div>
+      <small>Или вставить перед блоком</small><div class="study-list">${blocks.map((b,j)=>j>=i && j<=end?'':`<button class="note-result" data-before="${j}">${j+1}. ${escapeHtml(blockText(b).slice(0,70)||notebookTools[b.type]||'Блок')}</button>`).join('')}
+      <button class="note-result" data-before="${blocks.length}">В конец</button></div>`,(sheet,close)=>{
+        sheet.querySelectorAll('[data-step],[data-before]').forEach(btn=>btn.onclick=()=>{
+          let dest=+btn.dataset.before;
+          if(btn.dataset.step==='1') dest=sectionEnd(blocks,end);
+          if(btn.dataset.step==='-1') {
+            dest=i-1;
+            if(blocks[i].type==='h2') while(dest>0 && !['h2','h1'].includes(blocks[dest].type)) dest--;
           }
+          close();if(moveNoteBlocks(blocks,i,dest)) commit();
+        });
+      });
+  }
+  function click(e) {
+    const target=e.target;
+    const modeBtn=target.closest('[data-mode]');
+    if(modeBtn){
+      mode=modeBtn.dataset.mode;revealed.clear();hiddenColumns.clear();editingFormulaId=null;
+      if(!writing()) reference=null;
+      redraw();return;
+    }
+    const wrap=target.closest('.nb-block'),i=Number(wrap?.dataset.index),b=blocks[i];
+    if(b)activeBlockId=b.id;
+    const tool=target.closest('[data-tool]');
+    if(tool)return runTool(tool.dataset.tool);
+    const jump=target.closest('[data-jump]');
+    if(jump)return jumpToBlock(+jump.dataset.jump);
+    if(!b)return;
+    const fold=target.closest('[data-fold]');
+    if(fold){if(folded.has(b.id)) folded.delete(b.id);else folded.add(b.id);redraw();return;}
+    if(target.closest('[data-topic]')) return go(subject.topics.find(t=>t.title===target.closest('[data-topic]').dataset.topic));
+    if(mode==='review'){
+      const gap=target.closest('.note-gap,.nb-conceal');
+      if(gap) {gap.classList.toggle('nb-shown');return;}
+      if(target.matches('.nb-mask')) return target.remove();
+    }
+    if(target.closest('[data-toggle-spoiler]')){
+      if(!writing()){if(revealed.has(b.id))revealed.delete(b.id);else revealed.add(b.id);}
+      else {b.open=!b.open;persistSilent();}
+      redraw();return;
+    }
+    const tree=target.closest('[data-tree]');
+    if(tree && b.type==='chronology') {
+      const action=tree.dataset.tree;
+      if(action==='fit') {
+        if(fittedTrees.has(b.id))fittedTrees.delete(b.id);
+        else fittedTrees.add(b.id);
+        watchChronologySize(wrap.querySelector('.ct-scroll'),fittedTrees.has(b.id));
+        return;
+      }
+      if(action==='switch' && mode==='review') {
+        hiddenColumns.set(b.id,!hiddenColumns.get(b.id));redraw();return;
+      }
+      if(writing())openChronologyNode(b,action,+tree.dataset.node,selected=>{
+        commit();
+        const node=canvas().children[i]?.querySelector('[data-position="'+selected+'"]');
+        if(node) {
+          node.scrollIntoView({block:'nearest',inline:'center'});
+          node.classList.add('note-hit');
+          setTimeout(()=>node.classList.remove('note-hit'),1200);
         }
       });
-    });
+      return;
+    }
+    const grid=target.closest('[data-grid]');
+    if(grid){
+      const {grid:op,row}=grid.dataset;
+      if(op==='alternate'){hiddenColumns.set(b.id,hiddenColumns.get(b.id)===1?0:1);redraw();return;}
+      if(writing()){updateStudyBlock(b,op,+row);commit();}return;
+    }
+    if(!writing())return;
+    if(target.closest('[data-move]'))return moveDialog(i);
+    if(target.closest('[data-comment]')){b.comments.splice(+target.closest('[data-comment]').dataset.comment,1);commit();return;}
+    if(target.closest('[data-del-block]')){
+      if(blocks.length<=1)return showToast('Оставьте хотя бы один блок');
+      blocks.splice(i,1);activeBlockId=blocks[Math.max(0,i-1)].id;commit();return;
+    }
+    if(target.closest('[data-toggle-check]')){b.checked=!b.checked;commit();}
+  }
 
-    // Spoiler toggle open/collapse
-    mount.querySelectorAll('[data-toggle-spoiler]').forEach((btn) => {
-      btn.addEventListener('click', () => {
-        syncActiveDomContent();
-        const bid = btn.getAttribute('data-toggle-spoiler');
-        const blk = blocks.find((b) => b.id === bid);
-        if (blk) {
-          blk.open = !blk.open;
-          persistSilent();
-          redraw();
-        }
+  function keydown(e) {
+    if(!writing() || e.isComposing || e.target.closest('.nb-scratch')) return;
+    if(e.target.matches('.ct-label') && ['Enter',' '].includes(e.key)) {
+      e.preventDefault();e.target.click();return;
+    }
+    if((e.ctrlKey||e.metaKey) && ['KeyZ','KeyY'].includes(e.code)){
+      e.preventDefault();undo(e.shiftKey||e.code==='KeyY');return;
+    }
+    const menu=get('.nb-menu');
+    if(!menu.hidden) {
+      const current=menu.querySelector('.current');
+      if(e.key==='Escape'){menu.hidden=true;slash=null;e.preventDefault();return;}
+      if(['ArrowDown','ArrowUp','Enter'].includes(e.key)) {
+        e.preventDefault();
+        if(e.key==='Enter')return current.click();
+        const next=e.key==='ArrowDown'?current.nextElementSibling||menu.firstElementChild:current.previousElementSibling||menu.lastElementChild;
+        current.classList.remove('current');next.classList.add('current');next.scrollIntoView({block:'nearest'});return;
+      }
+    }
+    const field=e.target.closest('.note-editable[data-field="html"]'), b=active();
+    if(!field || !b || b.type==='spoiler')return;
+    if(e.key==='Tab' && b.list) {
+      e.preventDefault();b.indent=Math.max(0,Math.min(5,(b.indent||0)+(e.shiftKey?-1:1)));commit(b.id);return;
+    }
+    if(e.key==='Enter' && !e.shiftKey) {
+      e.preventDefault();
+      if((b.list||b.type==='check') && !field.textContent.trim()){
+        b.list='';b.type='p';b.indent=0;commit(b.id);return;
+      }
+      const r=getSelection().getRangeAt(0);
+      if(rangeField(r)!==field)return;
+      r.deleteContents();
+      const tail=document.createRange();tail.selectNodeContents(field);tail.setStart(r.startContainer,r.startOffset);
+      const temp=document.createElement('div');temp.append(tail.extractContents());
+      b.html=field.innerHTML;
+      const item={id:uid('blk'),type:b.type==='check'?'check':'p',html:temp.innerHTML,list:b.list,indent:b.indent};
+      folded.delete(b.id);blocks.splice(index()+1,0,item);activeBlockId=item.id;commit(item.id);
+      const next=get('.note-editable[data-bid="'+item.id+'"]');
+      if(next)getSelection().collapse(next,0);
+    } else if(e.key==='Backspace' && !field.textContent && index()>0) {
+      e.preventDefault();
+      const i=index();blocks.splice(i,1);activeBlockId=blocks[i-1].id;commit(activeBlockId);
+    }
+  }
+
+
+  function bindEditorEvents(focusBlockId) {
+    mount.onclick=click;mount.onkeydown=keydown;
+    mount.onmousedown=e=>{if(e.target.closest('[data-tool]'))e.preventDefault();};
+    mount.onpointerdown=e=>{
+      if(!e.target.closest('.nb-menu,[data-tool="insert"]')){get('.nb-menu').hidden=true;slash=null;}
+      if(e.target.closest('.nb-float')) e.preventDefault();
+    };
+    if(!writing())return;
+    get('#note-img-input').onchange=e=>insertImageFile(e.target.files?.[0]);
+    get('#btn-clear-note').onclick=()=>{
+      if(confirm('Удалить весь конспект этой темы?'))store.clearTopicNote(topic.id);
+    };
+    const area=canvas();
+    area.onpaste=e=>{
+      const image=[...e.clipboardData.items].find(x=>x.type.startsWith('image/'));
+      if(image){e.preventDefault();insertImageFile(image.getAsFile());return;}
+      if(e.target.closest('[contenteditable]')){
+        e.preventDefault();
+        const html=e.clipboardData.getData('text/html');
+        if(html && e.target.closest(fields)) document.execCommand('insertHTML',false,cleanNoteHtml(html));
+        else document.execCommand('insertText',false,e.clipboardData.getData('text/plain'));
+      }
+    };
+    area.ondragstart=e=>{
+      const handle=e.target.closest('[data-move]');
+      if(!handle)return;
+      dragIndex=+handle.dataset.move;
+      e.dataTransfer.setData('text/plain',String(dragIndex));
+      e.dataTransfer.effectAllowed='move';
+    };
+    const clearDrop=()=>area.querySelectorAll('.drop-before,.drop-after').forEach(x=>x.classList.remove('drop-before','drop-after'));
+    area.ondragover=e=>{
+      if(dragIndex<0)return;
+      e.preventDefault();clearDrop();
+      const el=e.target.closest('.nb-block');
+      if(el)el.classList.add(e.clientY<el.getBoundingClientRect().top+el.offsetHeight/2?'drop-before':'drop-after');
+    };
+    area.ondragend=()=>{clearDrop();dragIndex=-1;};
+    area.ondrop=e=>{
+      if(dragIndex<0)return;
+      e.preventDefault();
+      const el=e.target.closest('.nb-block');
+      const dest=el?+el.dataset.index+Number(el.classList.contains('drop-after')):blocks.length;
+      const from=dragIndex;area.ondragend();if(moveNoteBlocks(blocks,from,dest))commit();
+    };
+    area.addEventListener('focusin',e=>{
+      const el=e.target.closest('[data-bid],[data-tbid],[data-formula-input]');
+      if(!el)return;
+      const d=el.dataset;activeBlockId=d.bid||d.tbid||d.formulaInput;
+      activeCellCoords=el.matches('.cell-editable')?{blockId:d.tbid,r:+d.r,c:+d.c}:null;
+    });
+    // Keep focus on the same row while typing. Sort when leaving the timeline.
+    area.addEventListener('focusout',e=>{
+      const grid=e.target.closest('.nb-timeline');
+      if(!grid || grid.contains(e.relatedTarget)) return;
+      const b=blocks.find(item=>item.id===e.target.dataset.tbid);
+      if(b?.type!=='timeline' || grid.querySelectorAll('.nb-grid-row').length!==b.rows.length)return;
+      const old=b.rows.slice();
+      updateStudyBlock(b,'sort');
+      if(b.rows.every((row,i)=>row===old[i]))return;
+      const nodes=grid.querySelectorAll('.nb-grid-row');
+      b.rows.forEach((row,i)=>{
+        const el=nodes[old.indexOf(row)];
+        el.querySelectorAll('[data-r]').forEach(x=>x.dataset.r=i);
+        el.querySelectorAll('[data-row]').forEach(x=>x.dataset.row=i);
+        grid.append(el);
       });
+      persistSilent();
     });
-
+    area.oninput=e=>{
+      const el=e.target;
+      if(!el.matches('[contenteditable]'))return;
+      activeBlockId=el.dataset.bid||el.dataset.tbid;
+      const b=active();
+      if(!b)return;
+      if(el.matches('.cell-editable')) b.rows[+el.dataset.r][+el.dataset.c].html=el.innerHTML;
+      else if(el.dataset.field==='html')b.html=el.innerHTML;
+      else b[el.dataset.field]=el.textContent;
+      persistSilent(b.id+':'+el.dataset.field+':'+el.dataset.r+':'+el.dataset.c);
+      if(['h1','h2'].includes(b.type))updateOutline();
+      if(b.type==='p' && /^\/[а-яёa-z]*$/i.test(el.textContent)) {
+        rememberSelection();slash=b.id;showInsert(el.textContent.slice(1));
+      }else {slash=null;get('.nb-menu').hidden=true;}
+    };
     // Formula edit/done/input/snippets
     mount.querySelectorAll('[data-edit-formula]').forEach((el) => {
       el.addEventListener('click', () => {
@@ -6018,7 +7223,7 @@ function renderTopicNotesEditor(mount, subject, topic, nav, noteIndex) {
           blk.latex = inp.value;
           const prev = mount.querySelector(`[data-formula-preview="${bid}"]`);
           if (prev) prev.innerHTML = latexToMathML(blk.latex, true);
-          persistSilent();
+          persistSilent(bid);
         }
       });
     });
@@ -6036,56 +7241,6 @@ function renderTopicNotesEditor(mount, subject, topic, nav, noteIndex) {
           if (prev) prev.innerHTML = latexToMathML(blk.latex, true);
           persistSilent();
           inp.focus();
-        }
-      });
-    });
-
-    // Checklist toggle
-    mount.querySelectorAll('[data-toggle-check]').forEach((btn) => {
-      btn.addEventListener('click', () => {
-        syncActiveDomContent();
-        const bid = btn.getAttribute('data-toggle-check');
-        const blk = blocks.find((b) => b.id === bid);
-        if (blk) {
-          blk.checked = !blk.checked;
-          persistSilent();
-          redraw();
-        }
-      });
-    });
-
-    // Delete block
-    mount.querySelectorAll('[data-del-block]').forEach((btn) => {
-      btn.addEventListener('click', (e) => {
-        e.stopPropagation();
-        if (blocks.length <= 1) {
-          showToast('В конспекте должен остаться хотя бы один блок');
-          return;
-        }
-        syncActiveDomContent();
-        const bid = btn.getAttribute('data-del-block');
-        blocks = blocks.filter((b) => b.id !== bid);
-        persistSilent();
-        redraw();
-      });
-    });
-
-    // Table interactions
-    mount.querySelectorAll('.cell-editable').forEach((cellEl) => {
-      const bid = cellEl.getAttribute('data-tbid');
-      const r = Number(cellEl.getAttribute('data-r'));
-      const c = Number(cellEl.getAttribute('data-c'));
-
-      cellEl.addEventListener('focus', () => {
-        activeBlockId = bid;
-        activeCellCoords = { blockId: bid, r, c };
-      });
-
-      cellEl.addEventListener('input', () => {
-        const tbl = blocks.find((b) => b.id === bid);
-        if (tbl?.rows?.[r]?.[c]) {
-          tbl.rows[r][c].html = cellEl.innerHTML;
-          persistSilent();
         }
       });
     });
@@ -6129,16 +7284,12 @@ function renderTopicNotesEditor(mount, subject, topic, nav, noteIndex) {
       });
     });
 
-    mount.querySelector('#btn-clear-note')?.addEventListener('click', () => {
-      store.clearTopicNote(topic.id);
-      showToast('Конспект темы очищен');
-    });
-
     if (focusBlockId) {
       const targetEl =
         mount.querySelector(`.note-editable[data-bid="${focusBlockId}"][data-field="html"]`) ||
         mount.querySelector(`.note-editable[data-bid="${focusBlockId}"]`) ||
-        mount.querySelector(`[data-formula-input="${focusBlockId}"]`);
+        mount.querySelector(`[data-formula-input="${focusBlockId}"]`) ||
+        mount.querySelector(`.cell-editable[data-tbid="${focusBlockId}"]`);
       if (targetEl) {
         targetEl.focus();
         if (targetEl.isContentEditable) placeCaretAtEnd(targetEl);
@@ -6147,6 +7298,7 @@ function renderTopicNotesEditor(mount, subject, topic, nav, noteIndex) {
   }
 
   function syncActiveDomContent() {
+    if(!writing()) return;
     mount.querySelectorAll('.note-editable').forEach((ed) => {
       const bid = ed.getAttribute('data-bid');
       const field = ed.getAttribute('data-field') || 'html';
@@ -6164,29 +7316,23 @@ function renderTopicNotesEditor(mount, subject, topic, nav, noteIndex) {
     });
   }
 
-  function jumpToBlock(index) {
-    const block = blocks[index];
-    if (!block) return;
-    activeBlockId = block.id;
-    if (block.type === 'spoiler' && !block.open) {
-      block.open = true;
-      redraw();
-    }
-    requestAnimationFrame(() => {
-      if (!mount.isConnected) return;
-      const target = mount.querySelector('#editor-canvas')?.children[index];
-      if (!target) return;
-      const tools = mount.querySelector('.editor-toolbar');
-      const top = mount.closest('#view-root').querySelector('.ios-topbar').getBoundingClientRect().bottom;
-      const inset = top + (tools.closest('.editor-side') ? 0 : tools.offsetHeight) + 12;
-      window.scrollBy({top:target.getBoundingClientRect().top - inset, behavior:'instant'});
-      target.classList.add('note-hit');
-      setTimeout(() => target.classList.remove('note-hit'), 1800);
-    });
-  }
 
+  const controller=new AbortController();
+  const observer=new MutationObserver(()=>{
+    if(!mount.isConnected){treeSizes.disconnect();controller.abort();observer.disconnect();}
+  });
+  observer.observe(document.getElementById('app'),{childList:true,subtree:true});
+  document.addEventListener('selectionchange',rememberSelection,{signal:controller.signal});
+  document.addEventListener('keydown',e=>{
+    if(e.target===document.body && !document.querySelector('#active-modal-sheet'))keydown(e);
+  },{signal:controller.signal});
+  window.addEventListener('scroll',()=>{
+    if(!mount.isConnected)return;
+    get('.nb-float').hidden=true;
+    highlightHeading();
+  },{signal:controller.signal,passive:true});
   redraw();
-  if (Number.isInteger(noteIndex)) jumpToBlock(noteIndex);
+  if(Number.isInteger(noteIndex)) jumpToBlock(noteIndex);
 }
 
 function renderBlockHtml(b, editingFormulaId) {
@@ -6449,12 +7595,17 @@ function buildAiNotePrompt(subject, topic) {
       [ { "html": "Главный признак", "tint": "" }, { "html": "...", "tint": "blue" }, { "html": "...", "tint": "green" } ]
     ]
   },
+  { "type": "timeline", "rows": [["Дата", "Событие"], ["Дата", "Событие"]] },
+  { "type": "chain", "rows": [["Причина"], ["Следствие"], ["Вторая ветвь"]], "levels": [0, 1, 1] },
+  { "type": "columns", "rows": [["Левая колонка", "Правая колонка"]] },
   { "type": "spoiler", "title": "Проверь себя: вопрос по теме?", "html": "Точный ответ под спойлером" },
   { "type": "check", "checked": false, "html": "Что обязательно выучить по теме" }
 ]
 
 Допустимые highlight у абзаца "p": "" (обычный), "amber" (определение), "blue" (правило), "rose" (ловушка/важно), "green" (пример/аргумент), "gray" (врезка).
 Допустимые tint у ячеек таблицы: "", "green", "yellow", "rose", "blue".
+Для разветвлённой хронологии можно использовать ещё один тип блока. ${chronologyPrompt}
+Используй только подходящие к теме блоки. В timeline пиши даты в хронологическом порядке без шапки. Для самопроверки оберни несколько ключевых слов в <span class='note-gap'>...</span>. Маркеры: ${notebookSettings().markers.map(([k,label])=>'inline-marker-'+k+' — '+label).join(', ')}.
 ВАЖНО для валидности JSON: внутри полей "html" используй русские кавычки «...» или одинарные '...' в HTML-атрибутах (например <span class='inline-marker-yellow'>...</span>), не забывай запятые между объектами массива.
 Исходный материал (если пусто — составь эталонный конспект по кодификатору ЕГЭ):
 [ВСТАВЬ СЮДА ТЕКСТ ИЛИ ОСТАВЬ ПУСТЫМ]`;
@@ -11333,7 +12484,7 @@ class FocusStudyApp {
     const sideToggle = document.getElementById('toggle-side-note-tools');
     if (sideToggle) sideToggle.checked = store.sideNoteTools;
     const editor = this.root.querySelector('#editor-paste-zone');
-    if (editor) editor.classList.toggle('editor-side', store.sideNoteTools);
+    if (editor) editor.classList.toggle('editor-side', store.sideNoteTools && editor.classList.contains('nb-write'));
     strip.hidden = !store.showSyncStrip && !this.waiting;
     strip.querySelector('span').hidden = !store.showSyncStrip;
     this.root.classList.toggle('without-sync-strip', strip.hidden);

@@ -1,4 +1,6 @@
 import { DEMO_DATA, PERSONAL_EMPTY_DATA } from './seed.js';
+import { cleanNoteHtml, normalizeStudyGrid } from '../utils/noteBlocks.js';
+import { normalizeChronology } from '../utils/chronology.js';
 import { idb, SNAPSHOT_INTERVAL, compressImageFileToDataUrl, referencedImages, imageBlob, imageDataUrl } from './idb.js';
 import { escapeHtml, uid } from '../utils/helpers.js';
 import {
@@ -614,8 +616,13 @@ class StudyStore {
     if (!b || typeof b !== 'object') return null;
     const id = uid('blk');
     const type = b.type || 'p';
+    if (type === 'chronology') return normalizeChronology(b);
+    if (['timeline','chain','columns'].includes(type)) return normalizeStudyGrid(b);
+    const text = () => cleanNoteHtml(b.html ?? b.text);
 
-    if (type === 'table' && Array.isArray(b.rows)) {
+    if (type === 'table') {
+      if (!Array.isArray(b.rows) || !b.rows.length || !b.rows[0]?.length ||
+          !b.rows.every(r => Array.isArray(r) && r.length === b.rows[0].length)) return null;
       return {
         id,
         type: 'table',
@@ -624,8 +631,8 @@ class StudyStore {
         rows: b.rows.map((row) =>
           (Array.isArray(row) ? row : []).map((cell) =>
             typeof cell === 'string'
-              ? { html: cell, tint: '' }
-              : { html: String(cell?.html ?? cell?.text ?? ''), tint: cell?.tint || '' }
+              ? { html: cleanNoteHtml(cell), tint: '' }
+              : { html: cleanNoteHtml(cell?.html ?? cell?.text), tint: ['green','rose','yellow','blue'].includes(cell?.tint) ? cell.tint : '' }
           )
         )
       };
@@ -636,7 +643,7 @@ class StudyStore {
         type: 'spoiler',
         open: false,
         title: String(b.title || 'Проверь себя'),
-        html: String(b.html ?? b.text ?? '')
+        html: text()
       };
     }
     if (type === 'formula') {
@@ -651,15 +658,15 @@ class StudyStore {
         id,
         type: 'check',
         checked: Boolean(b.checked),
-        html: String(b.html ?? b.text ?? '')
+        html: text()
       };
     }
     return {
       id,
       type: ['h1', 'h2', 'p'].includes(type) ? type : 'p',
-      highlight: b.highlight || '',
-      label: b.label || '',
-      html: String(b.html ?? b.text ?? '')
+      highlight: ['amber','blue','rose','green','gray'].includes(b.highlight) ? b.highlight : '',
+      label: String(b.label || ''),
+      html: text()
     };
   }
 

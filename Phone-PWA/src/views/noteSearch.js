@@ -24,7 +24,9 @@ function indexNotes(subjects, outline) {
       note.blocks.forEach((b,index) => {
         if (outline && !['h1','h2'].includes(b.type)) return;
         const cells = b.rows?.flat().map(c => plain(c?.html ?? c)).join(' ');
-        const text = [b.label, b.title, plain(b.html), b.latex, b.caption, cells]
+        const comments = outline ? '' : b.comments?.map(c => c.text).join(' ');
+        const tree = b.nodes?.map(n => [n.name,n.dates,n.period].join(' ')).join(' ');
+        const text = [b.label, b.title, plain(b.html), b.latex, b.caption, cells, comments, tree]
           .filter(Boolean).join(' ').replace(/\s+/g, ' ').trim();
         if (!text || (!outline && index === 0 && text === topic.title)) return;
         rows.push({subject, topic, path, text, index, type:b.type});

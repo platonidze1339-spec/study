@@ -22,7 +22,7 @@ const server=createServer(async (req,res)=>{
     try {
       let raw='';
       req.setEncoding('utf8');
-      for await(const chunk of req){raw+=chunk;if(raw.length>160000)return finish(413)}
+      for await(const chunk of req){raw+=chunk;if(raw.length>2160000)return finish(413)}
       const result=await handleStudyRequest(JSON.parse(raw),name=>process.env[name],abort.signal);
       finish(200,JSON.stringify(result));
     } catch {finish(400)} finally {busy=false}

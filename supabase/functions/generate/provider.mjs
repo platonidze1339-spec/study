@@ -1,29 +1,41 @@
 export const base = 'https://api-key.shop/v1';
 export const defaultModel = 'deepseek-v4-pro';
 
-// Keep the model/key pairs on the server. Older clients omit model.
+export function parseModelIds(value) {
+  return [...new Set((value || '').split(/[,;\r\n]/).map(id => id.trim()).filter(Boolean))];
+}
+
+// Each slot has its own allowlist. Only slot numbers and model IDs leave the server.
 export async function handleStudyRequest(body, env, signal) {
-  const primary = env('FOCUS_AI_MODEL')?.trim() || defaultModel;
-  const secondary = env('FOCUS_AI_MODEL_2')?.trim();
-  const firstKey = env('FOCUS_AI_KEY')?.trim();
-  const secondKey = env('FOCUS_AI_KEY_2')?.trim();
-  const valid = id => id && /^[a-z0-9._:/@+-]{1,160}$/i.test(id) &&
-    ![firstKey,secondKey].some(key => key && id.includes(key));
-  const models = [];
-  if (firstKey && valid(primary)) models.push(primary);
-  if (secondKey && valid(secondary) && secondary !== primary) models.push(secondary);
+  const keys = [env('FOCUS_AI_KEY')?.trim(), env('FOCUS_AI_KEY_2')?.trim()];
+  const lists = [parseModelIds(env('FOCUS_AI_MODEL')?.trim() || defaultModel),
+    parseModelIds(env('FOCUS_AI_MODEL_2'))];
+  const valid = id => /^[a-z0-9._:/@+-]{1,160}$/i.test(id) &&
+    !keys.some(key => key && id.includes(key));
+  const groups = [];
+  const warnings = [];
+  lists.forEach((ids, i) => {
+    if (i === 1 && !keys[i] && !ids.length) return;
+    const models = keys[i] ? ids.filter(valid) : [];
+    if (!models.length || models.length !== ids.length) {
+      const suffix = i === 0 ? '' : '_2';
+      warnings.push('Проверьте FOCUS_AI_KEY' + suffix + ' и FOCUS_AI_MODEL' + suffix + '.');
+    }
+    if (models.length) groups.push({slot:i+1, models});
+  });
+  const primary = keys[0] && valid(lists[0][0] || '') ? lists[0][0] : null;
   if (body?.action === 'models') {
-    const warning = !firstKey || !valid(primary) ? 'Проверьте FOCUS_AI_KEY и FOCUS_AI_MODEL.' :
-      secondary && secondary === primary ? 'Укажите разные ID моделей.' :
-      (secondary || secondKey) && models.length < 2 ? 'Проверьте FOCUS_AI_MODEL_2 и FOCUS_AI_KEY_2.' : '';
-    return {models, defaultModel:models.includes(primary) ? primary : null, warning};
+    // Older versions of the PWA read only the flat list.
+    const models = [...new Set(groups.flatMap(group => group.models))];
+    return {models, groups, defaultModel:primary, warning:warnings.join(' ')};
   }
-  const model = body?.model === undefined ? primary : body.model;
-  if (!models.includes(model)) {
-    if (model === primary) return {error:'Проверьте FOCUS_AI_KEY и FOCUS_AI_MODEL на сервере.'};
-    return {error:'Модель недоступна. Выберите другую в настройках.'};
-  }
-  return generate(body?.prompt, model === primary ? firstKey : secondKey, model, signal);
+  const useDefault = body?.model === undefined && body?.slot === undefined;
+  const model = useDefault ? primary : body?.model;
+  const slot = useDefault ? 1 : body?.slot;
+  const matches = groups.filter(group => (slot === undefined || group.slot === slot) && group.models.includes(model));
+  if (matches.length > 1) return {error:'Модель есть у обоих ключей. Выберите ключ в настройках.'};
+  if (!matches.length) return {error:useDefault ? warnings.join(' ') : 'Модель недоступна. Выберите другую в настройках.'};
+  return generate(body?.prompt, keys[matches[0].slot-1], model, signal, body?.image);
 }
 
 export async function listModels(key) {
@@ -58,17 +70,20 @@ async function explain404(response,key,requested) {
   return {error:['HTTP 404 · POST '+base+'/chat/completions · '+requested,reason,info].filter(Boolean).join(' ')};
 }
 
-export async function generate(prompt,key,model,signal) {
+export async function generate(prompt,key,model,signal,image) {
   if (!key) return {error:'На сервере не настроен ключ FOCUS_AI_KEY.'};
   if (typeof prompt !== 'string' || !prompt.trim() || prompt.length > 50000)
     return {error:'Проверьте размер запроса.'};
+  if (image !== undefined && (typeof image !== 'string' || image.length > 2000000 ||
+      !/^data:image\/jpeg;base64,[a-z0-9+/]+=*$/i.test(image))) return {error:'Проверьте размер и формат изображения.'};
+  const contentParts = image ? [{type:'text',text:prompt},{type:'image_url',image_url:{url:image}}] : prompt;
   try {
     const response = await fetch(base+'/chat/completions',{
       method:'POST', redirect:'error', signal:AbortSignal.any([signal,AbortSignal.timeout(240000)]),
       headers:{'Content-Type':'application/json',Authorization:'Bearer '+key},
       body:JSON.stringify({model:model || defaultModel,messages:[
         {role:'system',content:'Ты методист ЕГЭ. Создавай учебные материалы на русском языке. Проверь ответы. Отвечай только валидным JSON, экранируй LaTeX.'},
-        {role:'user',content:prompt}
+        {role:'user',content:contentParts}
       ],max_tokens:16384})
     });
     if (response.status===404) return await explain404(response,key,model || defaultModel);

@@ -45,7 +45,8 @@ globalThis.fetch = async (url, options) => {
   return Response.json({choices:[{message:{content:sample}}]});
 };
 const catalog = await route({action:'models'});
-assert.deepEqual(catalog, {models:['deepseek-v4-pro','other/model'], defaultModel:'deepseek-v4-pro', warning:''});
+assert.deepEqual(catalog, {models:['deepseek-v4-pro','other/model'], defaultModel:'deepseek-v4-pro', warning:'',
+  groups:[{slot:1,models:['deepseek-v4-pro']},{slot:2,models:['other/model']}]});
 assert.equal(sent.length,0);
 assert.equal((await route({prompt:'test'})).content,sample);
 assert.equal((await route({prompt:'test',model:'other/model',key:'ignored'})).content,sample);
@@ -57,7 +58,7 @@ assert.deepEqual((await route({action:'models'})).models,['custom-primary']);
 assert.ok((await route({prompt:'test',model:'other/model'})).error);
 config.FOCUS_AI_KEY_2 = 'key-two';
 config.FOCUS_AI_MODEL_2 = 'custom-primary';
-assert.match((await route({action:'models'})).warning,/разные ID/);
+assert.match((await route({prompt:'test',model:'custom-primary'})).error,/обоих ключей/);
 config.FOCUS_AI_MODEL_2 = 'key-two';
 assert.ok(!JSON.stringify(await route({action:'models'})).includes('key-two'));
 assert.deepEqual(sent, [
@@ -92,3 +93,33 @@ const generated = await post({prompt:'test',model:'other/model'},'Bearer test-ow
 assert.deepEqual(await generated.json(),{content:sample});
 assert.deepEqual(sent[3],['other/model','Bearer key-two']);
 console.log('PASS Edge handler, owner access and second model');
+
+config.FOCUS_AI_MODEL = 'custom-primary, shared, custom-primary';
+config.FOCUS_AI_MODEL_2 = 'other/model, shared,  other/fast\nother/large ;other/fast';
+const multi = await route({action:'models'});
+assert.deepEqual(multi.groups, [
+  {slot:1,models:['custom-primary','shared']},
+  {slot:2,models:['other/model','shared','other/fast','other/large']}
+]);
+assert.equal(multi.defaultModel,'custom-primary');
+assert.equal(multi.warning,'');
+assert.ok(!JSON.stringify(multi).includes('key-'));
+const before = sent.length;
+for (const slot of [1,3,'2',null]) assert.ok((await route({prompt:'test',model:'other/fast',slot})).error);
+assert.ok((await route({prompt:'test',model:'shared'})).error);
+assert.equal(sent.length,before);
+for (const choice of [{},{slot:1,model:'shared'},{slot:2,model:'shared'},{slot:2,model:'other/fast'},{model:'other/large'}]) {
+  const response = await post({prompt:'test',...choice},'Bearer test-owner');
+  assert.deepEqual(await response.json(),{content:sample});
+}
+assert.deepEqual(sent.slice(before), [
+  ['custom-primary','Bearer key-one'], ['shared','Bearer key-one'],
+  ['shared','Bearer key-two'], ['other/fast','Bearer key-two'], ['other/large','Bearer key-two']
+]);
+delete config.FOCUS_AI_KEY_2;
+assert.ok((await route({prompt:'test',slot:2,model:'shared'})).error);
+delete config.FOCUS_AI_MODEL_2;
+assert.deepEqual((await route({action:'models'})).models,['custom-primary','shared']);
+assert.equal((await route({prompt:'test',slot:1,model:'shared'})).content,sample);
+assert.deepEqual(sent.at(-1),['shared','Bearer key-one']);
+console.log('PASS multiple models per key, ambiguous IDs and disabled slots');
