@@ -54,17 +54,18 @@ test('the external prompt contains the same task and material, invalid answers a
 
 test('selected model receives an image only when attached',async t=>{
   const sent=[];
-  t.mock.method(globalThis,'fetch',async (_,opts)=>{
+  t.mock.method(globalThis,'fetch',async (url,opts)=>{
+    if (url.endsWith('/models')) return Response.json({data:[{id:'openai/gpt-6-luna'}]});
     sent.push(JSON.parse(opts.body));
     return Response.json({choices:[{message:{content:'{}'}}]});
   });
   const image='data:image/jpeg;base64,YQ==';
-  const env=k=>({FOCUS_AI_KEY_2:'fake',FOCUS_AI_MODEL_2:'vision,other'}[k]);
-  const request=data=>handleStudyRequest({model:'vision',slot:2,prompt:'Материал',...data},env,new AbortController().signal);
+  const env=k=>({FOCUS_PROXYAPI_KEY:'fake'}[k]);
+  const request=data=>handleStudyRequest({model:'openai/gpt-6-luna',prompt:'Материал',...data},env,new AbortController().signal);
   await request({});
   await request({image});
   assert.equal(sent[0].messages[1].content,'Материал');
-  assert.equal(sent[1].model,'vision');
+  assert.equal(sent[1].model,'openai/gpt-6-luna');
   assert.equal(sent[1].messages[1].content[1].image_url.url,image);
   assert.ok((await request({image:'неверный формат'})).error);
   assert.equal(sent.length,2);

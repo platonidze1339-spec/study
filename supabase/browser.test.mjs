@@ -21,14 +21,16 @@ async function exercise() {
     const session = value => window.dispatchEvent(new StorageEvent('storage',{
       key:'study.session.https://ozqjetdcpgzoeprgsjvg.supabase.co', newValue:JSON.stringify(value)
     }));
-    let models = ['first','second'];
-    let groups;
+    const firstId='openai/gpt-6-luna', secondId='openai/gpt-5.6-sol';
+    const oldKey='study.ai.model.https://ozqjetdcpgzoeprgsjvg.supabase.co.tester';
+    localStorage.setItem(oldKey,'2|discarded');
+    let models = [firstId,secondId];
     window.fetch = async (url, options) => {
       if (!String(url).endsWith('/functions/v1/generate')) return originalFetch(url, options);
       assert(options.headers.Authorization === 'Bearer browser-test', 'AI authorization');
       const body = JSON.parse(options.body);
-      return Response.json(body.action === 'models' ? {models,groups,defaultModel:'first'} :
-        {content:body.slot ? body.slot+'|'+body.model : body.model});
+      return Response.json(body.action === 'models' ? {models,provider:'proxyapi',defaultModel:firstId} :
+        {content:body.model});
     };
     const selector = () => document.querySelector('#study-model');
     const waitForModels = async () => {
@@ -36,39 +38,30 @@ async function exercise() {
     };
     session({user:{id:'tester'},access_token:'browser-test'});
     await waitForModels();
-    assert(selector().value === 'first' && !selector().disabled, 'default model');
-    selector().value = 'second';
+    assert(selector().value === firstId && !selector().disabled, 'default model');
+    assert(localStorage.getItem(oldKey) === null, 'previous preference removed');
+    assert(selector().options[0].text === 'GPT-6 Luna', 'friendly name');
+    assert(await requestStudyAI('test',new AbortController().signal) === firstId, 'explicit default ID');
+    selector().value = secondId;
     selector().dispatchEvent(new Event('change'));
     document.querySelector('[data-nav=home]').click();
     document.querySelector('[data-nav=settings]').click();
     await waitForModels();
-    assert(selector().value === 'second', 'saved model');
-    assert(await requestStudyAI('test',new AbortController().signal) === 'second', 'generation model');
-    models = ['first','second','third'];
-    groups = [{slot:1, models:['first']}, {slot:2, models:['first','second','third']}];
-    document.querySelector('#study-ai button').click();
-    await waitForModels();
-    assert(selector().value === '2|second', 'preserve old model selection');
-    assert(selector().querySelectorAll('optgroup').length === 2, 'group by API key');
-    for (const value of ['2|third','2|first']) {
-      selector().value = value;
-      selector().dispatchEvent(new Event('change'));
-      document.querySelector('#study-ai button').click();
-      await waitForModels();
-      assert(selector().value === value, 'remember selected key and model');
-      assert(await requestStudyAI('test',new AbortController().signal) === value, 'route by key and model');
-    }
-    models = ['first'];
-    groups = [{slot:1, models}];
+    assert(selector().value === secondId, 'saved model');
+    assert(await requestStudyAI('test',new AbortController().signal) === secondId, 'generation model');
+    models = [firstId];
     document.querySelector('#study-ai button').click();
     await waitForModels();
     assert(!selector().disabled && !selector().value, 'removed model must be reselected');
-    selector().value = '1|first';
+    selector().value = firstId;
     selector().dispatchEvent(new Event('change'));
-    assert(await requestStudyAI('test',new AbortController().signal) === '1|first', 'switch back');
+    assert(await requestStudyAI('test',new AbortController().signal) === firstId, 'switch back');
     session(null);
     window.fetch = originalFetch;
     const toggle = document.querySelector('#toggle-sync-strip');
+    assert(!toggle.checked && document.querySelector('.sync-strip').hidden,'quiet status by default');
+    toggle.click();
+    assert(!document.querySelector('.sync-strip').hidden, 'status can be enabled');
     toggle.click();
     assert(document.querySelector('.sync-strip').hidden, 'status should hide');
     assert(await store.setAppMode('personal'), 'switch');

@@ -438,30 +438,33 @@ export function mountSupabase(root, store, onSessionChange) {
 function localStudyAI() { return location.origin === 'http://localhost:8080'; }
 
 function studyModelKey() {
-  return 'study.ai.model.' + (localStudyAI() ? 'local' : projectUrl + '.' + cloudSession?.user.id);
+  const scope = localStudyAI() ? 'local' : projectUrl + '.' + cloudSession?.user.id;
+  localStorage.removeItem('study.ai.model.' + scope);
+  return 'study.ai.proxyapi.' + scope;
 }
 
 export function getStudyModel() {
-  try {
-    const saved = localStorage.getItem(studyModelKey());
-    if (!saved) return {};
-    // Older versions saved just the provider ID. IDs cannot contain "|".
-    if (!saved.includes('|')) return {model:saved};
-    const [slot, model] = saved.split('|');
-    return {slot:Number(slot), model};
-  } catch { return {}; }
+  try { return localStorage.getItem(studyModelKey()) || ''; }
+  catch { return ''; }
 }
 
-export function setStudyModel(choice) {
-  localStorage.setItem(studyModelKey(), choice);
+export function setStudyModel(model) {
+  localStorage.setItem(studyModelKey(), model);
 }
 
-export function requestStudyModels() {
-  return sendStudyRequest({action:'models'}, AbortSignal.timeout(15000));
+export function requestStudyModels(signal) {
+  const timeout = AbortSignal.timeout(15000);
+  return sendStudyRequest({action:'models'}, signal ? AbortSignal.any([signal, timeout]) : timeout);
 }
 
 export function requestStudyAI(prompt, signal, image) {
-  return sendStudyRequest({prompt, image, ...getStudyModel()}, signal).then(data => data.content);
+  // Always send an explicit ID so an outdated server cannot use its own default.
+  const saved = getStudyModel();
+  const choice = saved ? Promise.resolve(saved) : requestStudyModels(signal).then(data => data.defaultModel);
+  return choice.then(model => {
+    if (!model) throw Error('Выберите доступную модель GPT в настройках.');
+    return sendStudyRequest({prompt, image, model}, signal);
+  }).then(data => data.content);
 }
 
 async function sendStudyRequest(body, signal) {
@@ -478,7 +481,8 @@ async function sendStudyRequest(body, signal) {
     });
   } catch { throw Error('Проверьте интернет и доступность сервера генерации.'); }
   const data = await response.json().catch(()=>null);
-  if (body.action === 'models' && response.ok && !Array.isArray(data?.models)) {
+  if (body.action === 'models' && response.ok && !data?.error &&
+      (data?.provider !== 'proxyapi' || !Array.isArray(data?.models))) {
     throw Error(local ? 'Перезапустите обновлённый сервер с ИИ.' : 'Обновите функцию generate в Supabase.');
   }
   if (!response.ok || data?.error || (!body.action && !data?.content)) throw Error(data?.error || (local ?

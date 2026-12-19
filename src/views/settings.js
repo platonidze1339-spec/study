@@ -1,74 +1,8 @@
 import { store } from '../store/db.js';
-import { mountSupabase, requestStudyModels, getStudyModel, setStudyModel } from '../store/supabase.js';
+import { mountStudyModels } from '../utils/generate.js';
+import { mountSupabase } from '../store/supabase.js';
 import { ICONS, escapeHtml, showToast } from '../utils/helpers.js';
 import { openAddSubjectModal } from './home.js';
-
-function mountStudyModels(root) {
-  const select = root.querySelector('select');
-  const hint = root.querySelector('[role=status]');
-  const refresh = root.querySelector('button');
-  let version = 0;
-  async function loadModels() {
-    const current = ++version;
-    select.disabled = refresh.disabled = true;
-    select.replaceChildren(new Option('Загрузка…', ''));
-    hint.textContent = '';
-    try {
-      const {models, groups, defaultModel, warning} = await requestStudyModels();
-      if (current !== version) return;
-      const saved = getStudyModel();
-      const selected = saved.model || defaultModel;
-      const selectedSlot = saved.model ? saved.slot : 1;
-      const matches = [];
-      select.replaceChildren();
-      // Servers deployed before slot support return only the flat list.
-      for (const group of groups || [{models}]) {
-        const parent = group.slot ? document.createElement('optgroup') : select;
-        if (group.slot) {
-          parent.label = 'Ключ ' + group.slot;
-          select.append(parent);
-        }
-        for (const id of group.models) {
-          const value = group.slot ? group.slot + '|' + id : id;
-          const label = group.slot ? id + ' · ключ ' + group.slot : id;
-          parent.append(new Option(label, value));
-          if (id === selected && (!selectedSlot || selectedSlot === group.slot || (!groups && !saved.slot))) {
-            matches.push(value);
-          }
-        }
-      }
-      if (matches.length !== 1) {
-        const placeholder = new Option(models.length ? 'Выберите модель' : 'Нет доступных моделей', '');
-        placeholder.disabled = true;
-        select.prepend(placeholder);
-        select.value = '';
-        hint.textContent = matches.length > 1 ? 'Модель есть у обоих ключей. Выберите нужный ключ.' :
-          warning || 'Прежняя модель недоступна. Выберите другую.';
-      } else {
-        select.value = matches[0];
-        hint.textContent = warning || (select.options.length === 1 ? 'Пока подключена одна модель.' : '');
-      }
-      select.disabled = !models.length || (select.options.length === 1 && !!select.value);
-    } catch (error) {
-      if (current !== version) return;
-      select.replaceChildren(new Option(getStudyModel().model || 'Список недоступен', ''));
-      hint.textContent = error.message;
-    } finally {
-      if (current === version) refresh.disabled = false;
-    }
-  }
-  select.onchange = () => {
-    try {
-      setStudyModel(select.value);
-      hint.textContent = 'Выбор сохранён на этом устройстве.';
-    } catch {
-      showToast('Браузер заблокировал сохранение настройки');
-      loadModels();
-    }
-  };
-  refresh.onclick = loadModels;
-  return loadModels;
-}
 
 export function renderSettingsView(container) {
   const subjects = store.getSubjects();
@@ -78,16 +12,22 @@ export function renderSettingsView(container) {
   container.innerHTML = `
     <div class="page-container">
       <header class="large-header">
-        <div class="eyebrow-date">РЕЖИМ · ХРАНИЛИЩЕ · ДАННЫЕ</div>
+        <div class="eyebrow-date">Параметры приложения</div>
         <h1 class="large-title">Настройки</h1>
       </header>
 
+      <div class="card flow-row theme-select">
+        <label for="appearance"><strong>Оформление</strong></label>
+        <select id="appearance" class="ege-input scope-select">
+          <option value="auto">Как в системе</option><option value="light">Светлое</option><option value="dark">Тёмное</option>
+        </select>
+      </div>
       <!-- Workspace Mode Toggle (Demo vs Personal Clean Mode) -->
       <div class="card" style="margin-bottom:22px; padding:18px 20px;">
         <div style="display:flex; align-items:center; justify-content:space-between; gap:16px;">
           <div>
             <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
-              <span style="font-size:17px; font-weight:700;">Тестовый режим (с демо-контентом)</span>
+              <span style="font-size:17px; font-weight:700;">Демо-режим</span>
               <span class="pill-badge" style="background:${isDemo ? 'var(--ios-amber-soft)' : 'var(--ios-green-soft)'}; color:${isDemo ? 'var(--ios-amber)' : 'var(--ios-green)'};">
                 ${isDemo ? 'Ознакомление' : 'Личный режим активен'}
               </span>
@@ -135,7 +75,7 @@ export function renderSettingsView(container) {
           <label for="study-model" class="section-title">Модель ИИ</label>
           <button type="button" class="section-link" aria-label="Обновить список моделей">Обновить</button>
         </div>
-        <p style="font-size:13.5px;color:var(--text-secondary);margin:8px 0 12px;">Для тестов, карточек, пробников и заданий на этом устройстве.</p>
+        <p style="font-size:13.5px;color:var(--text-secondary);margin:8px 0 12px;">ProxyAPI · GPT 5.6 и новее. Выбор действует для всех инструментов ИИ на этом устройстве.</p>
         <select id="study-model" class="ege-input" aria-describedby="study-model-status" disabled></select>
         <div id="study-model-status" role="status" style="font-size:13px;color:var(--text-secondary);margin-top:8px;overflow-wrap:anywhere;"></div>
       </section>
@@ -253,6 +193,15 @@ export function renderSettingsView(container) {
       event.target.checked = store.sideNoteTools;
       showToast('Браузер заблокировал сохранение настройки');
     }
+  };
+
+  const theme = container.querySelector('#appearance');
+  theme.value = document.documentElement.dataset.appearance || 'auto';
+  theme.onchange = () => {
+    document.documentElement.dataset.appearance = theme.value;
+    try { localStorage.setItem('focus.appearance',theme.value); }
+    catch { showToast('Не удалось запомнить тему на устройстве'); }
+    window.dispatchEvent(new Event('focus-appearance'));
   };
 
   container.querySelector('#toggle-sync-strip').onchange = event => {

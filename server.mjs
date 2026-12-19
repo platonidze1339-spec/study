@@ -42,9 +42,7 @@ server.listen(8080,'127.0.0.1',()=>{
   console.log(origin);
   if(process.argv.includes('--open')){
     const env={...process.env};
-    delete env.FOCUS_AI_KEY;
-    delete env.FOCUS_AI_KEY_2;
-    delete env.FOCUS_PROXYAPI_KEY;
+    for (const name of Object.keys(env)) if (/^FOCUS_.*KEY/i.test(name)) delete env[name];
     spawn('explorer.exe',[origin],{env,windowsHide:true}).unref();
   }
 });
