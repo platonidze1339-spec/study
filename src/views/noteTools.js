@@ -4,7 +4,7 @@ import {noteMarkers,noteGrid,noteText,timelineKey} from '../utils/noteBlocks.js'
 
 export const notebookTools = {
   h2:'Раздел',p:'Абзац',check:'Чек-лист',spoiler:'Спойлер',formula:'Формула',table:'Таблица',
-  chronology:'Хронологическое дерево · династия',timeline:'Лента времени · даты',
+  chronology:'Хронологическое дерево · династия',family:'Семейное древо',timeline:'Лента времени · даты',
   chain:'Схема · причины и следствия',compare:'Сравнение',columns:'Колонки',
   ul:'Список',ol:'Нумерация',symbol:'Символы',link:'Ссылка на тему',template:'Шаблоны',image:'Фото'
 };

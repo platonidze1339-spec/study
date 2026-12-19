@@ -209,7 +209,7 @@
 }
 
 .plan-item.is-selected {
-  background: rgba(0, 122, 255, 0.045);
+  background: rgba(var(--accent-rgb), 0.045);
 }
 
 .plan-check {
@@ -657,7 +657,7 @@
   border: 1px solid var(--border-strong);
   border-radius: 14px;
   overflow: hidden;
-  background: #FFFFFF;
+  background: var(--bg-card);
 }
 
 .adv-table-bar {
@@ -704,7 +704,7 @@
 }
 
 .adv-table thead th {
-  background: #F7F7FA;
+  background: var(--bg-subtle);
   font-weight: 650;
   font-size: 13.5px;
   color: var(--text-primary);
@@ -712,7 +712,7 @@
 }
 
 .adv-table.first-col-accent tbody td:first-child {
-  background: #FAFAFC;
+  background: var(--bg-app);
   font-weight: 600;
   color: var(--text-primary);
 }
@@ -744,7 +744,7 @@
   padding: 12px 14px;
   border-radius: 13px;
   border: 1.5px solid var(--border-hairline);
-  background: #FAFAFC;
+  background: var(--bg-app);
   margin-top: 8px;
   cursor: pointer;
   transition: all 0.15s ease;
@@ -758,7 +758,7 @@
 
 .option-row.selected {
   border-color: var(--ios-blue);
-  background: rgba(0, 122, 255, 0.06);
+  background: rgba(var(--accent-rgb), 0.06);
 }
 
 .option-row.correct {
@@ -825,7 +825,7 @@
   padding: 12px 14px;
   border-radius: 12px;
   border: 1.5px solid var(--border-strong);
-  background: #FAFAFC;
+  background: var(--bg-app);
   font-size: 16px;
   font-weight: 500;
   outline: none;
@@ -834,14 +834,14 @@
 
 .ege-input:focus {
   border-color: var(--ios-blue);
-  background: #FFFFFF;
+  background: var(--bg-card);
 }
 
 .explanation-box {
   margin-top: 14px;
   padding: 13px 15px;
   border-radius: 13px;
-  background: #F4F8FF;
+  background: var(--callout-blue-bg);
   border-left: 3.5px solid var(--ios-blue);
   font-size: 14px;
   line-height: 1.5;
@@ -887,7 +887,7 @@
 }
 
 .lesson-row.is-now {
-  background: rgba(0, 122, 255, 0.05);
+  background: rgba(var(--accent-rgb), 0.05);
 }
 
 .lesson-time-col {
@@ -1024,7 +1024,7 @@
 /* Collapsible Spoiler / Toggle Block in Notes */
 .spoiler-block {
   border: 1px solid var(--border-strong);
-  background: #FAFAFC;
+  background: var(--bg-app);
   border-radius: 14px;
   overflow: hidden;
 }
@@ -1059,13 +1059,13 @@
 .spoiler-body {
   padding: 10px 14px 13px 45px;
   border-top: 1px solid var(--border-hairline);
-  background: #FFFFFF;
+  background: var(--bg-card);
 }
 
 /* Native MathML Formula Card */
 .formula-card {
-  background: #F8FAFF;
-  border: 1px solid rgba(0, 122, 255, 0.16);
+  background: var(--bg-subtle);
+  border: 1px solid rgba(var(--accent-rgb), 0.16);
   border-radius: 14px;
   padding: 12px 15px;
 }
@@ -1090,7 +1090,7 @@ math {
   border: 1px solid var(--border-hairline);
   border-radius: 16px;
   overflow: hidden;
-  background: #FAFAFC;
+  background: var(--bg-app);
 }
 
 .note-image {
@@ -1143,7 +1143,7 @@ math {
   max-width: 360px;
   padding: 10px 8px;
   background: var(--ios-blue-soft);
-  color: #075CB7;
+  color: var(--ios-blue);
   border: 0;
   font-weight: 600;
 }
@@ -1202,7 +1202,7 @@ math {
 .study-list small { display: block; color: var(--text-secondary); font-size: 12px; }
  .note-result:hover { background: var(--ios-blue-soft); }
 
-.tool-btn.note-tool { color: #075CB7; background: var(--ios-blue-soft); }
+.tool-btn.note-tool { color: var(--ios-blue); background: var(--ios-blue-soft); }
 #note-matches { max-height: 46dvh; }
 .note-result { flex-direction: column; align-items: stretch; gap: 4px; font-weight: 600; }
 .note-result small { font-weight: 400; }
@@ -1249,8 +1249,8 @@ math {
 
 /* FIPI Mock Variants & Single-Number Drill Constructor */
 .fipi-passage-box {
-  background: #F6F8FC;
-  border: 1px solid rgba(0, 122, 255, 0.16);
+  background: var(--bg-subtle);
+  border: 1px solid rgba(var(--accent-rgb), 0.16);
   border-left: 3.5px solid var(--ios-blue);
   border-radius: 13px;
   padding: 12px 15px;
@@ -1280,7 +1280,7 @@ math {
   padding: 12px 14px;
   border-radius: 14px;
   border: 1.5px solid var(--border-strong);
-  background: #FAFAFC;
+  background: var(--bg-app);
   text-align: left;
   font-size: 14px;
   transition: all 0.16s var(--ease-ios);
@@ -1294,8 +1294,8 @@ math {
 
 .fipi-choice-pill.active {
   border-color: var(--ios-blue);
-  background: rgba(0, 122, 255, 0.06);
-  box-shadow: 0 0 0 1px rgba(0, 122, 255, 0.12);
+  background: rgba(var(--accent-rgb), 0.06);
+  box-shadow: 0 0 0 1px rgba(var(--accent-rgb), 0.12);
 }
 
 .fipi-blocks-grid {
@@ -1312,7 +1312,7 @@ math {
   padding: 11px 13px;
   border-radius: 14px;
   border: 1.5px solid var(--border-hairline);
-  background: #FAFAFC;
+  background: var(--bg-app);
   text-align: left;
   transition: all 0.15s ease;
 }
@@ -1323,7 +1323,7 @@ math {
 
 .fipi-block-tile.selected {
   border-color: var(--ios-blue);
-  background: #FFFFFF;
+  background: var(--bg-card);
   box-shadow: var(--shadow-xs);
 }
 
@@ -1426,7 +1426,7 @@ math {
   color: #FFFFFF;
   border-color: var(--ios-blue);
   transform: translateY(-1px);
-  box-shadow: 0 3px 10px rgba(0, 122, 255, 0.24);
+  box-shadow: 0 3px 10px rgba(var(--accent-rgb), 0.24);
 }
 
 .fipi-num-btn.part2.active {

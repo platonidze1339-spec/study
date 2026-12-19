@@ -1,48 +1,50 @@
 :root {
-  /* Apple Light Palette */
-  --bg-app: #F5F5F7;
+  /* Light palette */
+  --bg-app: #F6F7F9;
   --bg-card: #FFFFFF;
-  --bg-subtle: #F2F2F7;
-  --bg-hover: #EBEBF0;
+  --bg-subtle: #F0F5FA;
+  --bg-hover: #E6EFF8;
   --bg-glass: rgba(255, 255, 255, 0.80);
   --bg-glass-heavy: rgba(255, 255, 255, 0.92);
-  --bg-island: #1D1D1F;
+  --bg-island: #181A21;
 
   /* Text Hierarchy */
-  --text-primary: #1D1D1F;
-  --text-secondary: #6E6E73;
-  --text-tertiary: #98989D;
+  --text-primary: #181A21;
+  --text-secondary: #626775;
+  --text-tertiary: #666B7C;
   --text-on-dark: #FFFFFF;
 
   /* System Accents */
-  --ios-blue: #007AFF;
-  --ios-blue-soft: rgba(0, 122, 255, 0.10);
-  --ios-indigo: #5856D6;
-  --ios-indigo-soft: rgba(88, 86, 214, 0.10);
-  --ios-green: #34C759;
+  --accent-rgb: 40, 166, 242;
+  --ios-blue: #056FA4;
+  --blue-detail: #1998D9;
+  --ios-blue-soft: rgba(var(--accent-rgb), 0.10);
+  --ios-indigo: var(--ios-blue);
+  --ios-indigo-soft: rgba(var(--accent-rgb), 0.10);
+  --ios-green: #12754F;
   --ios-green-soft: rgba(52, 199, 89, 0.11);
-  --ios-amber: #D97706;
+  --ios-amber: #A45108;
   --ios-amber-soft: rgba(245, 158, 11, 0.12);
-  --ios-red: #FF3B30;
+  --ios-red: #C93645;
   --ios-red-soft: rgba(255, 59, 48, 0.10);
-  --ios-teal: #0D9488;
+  --ios-teal: #0A776F;
   --ios-teal-soft: rgba(13, 148, 136, 0.10);
 
   /* Paragraph Callout Tints */
   --callout-amber-bg: #FFFDF5;
   --callout-amber-border: #F59E0B;
   --callout-blue-bg: #F4F8FF;
-  --callout-blue-border: #007AFF;
+  --callout-blue-border: #63BFFF;
   --callout-rose-bg: #FFF5F5;
-  --callout-rose-border: #FF3B30;
+  --callout-rose-border: #C93645;
   --callout-green-bg: #F3FCF6;
-  --callout-green-border: #34C759;
-  --callout-gray-bg: #F5F5F7;
+  --callout-green-border: #12754F;
+  --callout-gray-bg: #F6F7F9;
   --callout-gray-border: #8E8E93;
 
   /* Borders & Shadows */
-  --border-hairline: rgba(0, 0, 0, 0.06);
-  --border-strong: rgba(0, 0, 0, 0.11);
+  --border-hairline: #E7E9EF;
+  --border-strong: #D9DBE4;
   --shadow-xs: 0 1px 2px rgba(0, 0, 0, 0.03);
   --shadow-card: 0 2px 14px rgba(0, 0, 0, 0.035), 0 1px 2px rgba(0, 0, 0, 0.02);
   --shadow-float: 0 12px 34px rgba(0, 0, 0, 0.10), 0 2px 8px rgba(0, 0, 0, 0.04);
@@ -60,14 +62,51 @@
   --safe-top: env(safe-area-inset-top, 0px);
   --safe-bottom: env(safe-area-inset-bottom, 0px);
   --tabbar-height: 64px;
-  --max-width: 880px;
+  --max-width: 960px;
 
   /* Typography */
-  --font-sans: -apple-system, BlinkMacSystemFont, "SF Pro Display", "SF Pro Text", "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+  --font-sans: "Inter Variable", Inter, -apple-system, BlinkMacSystemFont, "SF Pro Display", "SF Pro Text", "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
   --font-mono: ui-monospace, "SF Mono", SFMono-Regular, Menlo, Consolas, monospace;
 
   /* Motion */
   --ease-ios: cubic-bezier(0.32, 0.72, 0, 1);
+}
+
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --bg-app: #14151D;
+  --bg-card: #20222D;
+  --bg-subtle: #2C2F3D;
+  --bg-hover: #373B4C;
+  --bg-glass: rgba(26,27,37,.88);
+  --bg-glass-heavy: rgba(29,31,42,.96);
+  --bg-island: #101117;
+  --text-primary: #F3F4FC;
+  --text-secondary: #C0C3D4;
+  --text-tertiary: #AAAFCA;
+  --border-hairline: #343746;
+  --border-strong: #494E63;
+  --accent-rgb: 81, 69, 205;
+  --ios-blue: #B7AFFF;
+  --blue-detail: var(--ios-blue);
+  --callout-blue-border: #5145CD;
+  --ios-indigo: #B7AFFF;
+  --ios-green: #63DDB0;
+  --ios-red: #FF929B;
+  --ios-amber: #FFBD7A;
+  --ios-teal: #6CDACD;
+  --ios-blue-soft: #363459;
+  --ios-indigo-soft: #363459;
+  --ios-red-soft: #482834;
+  --ios-green-soft: #203E38;
+  --ios-amber-soft: #493426;
+  --ios-teal-soft: #1D3C40;
+  --callout-amber-bg: #352C23;
+  --callout-blue-bg: #242D46;
+  --callout-rose-bg: #3B2532;
+  --callout-green-bg: #1B3633;
+  --callout-gray-bg: #2B2C38;
+  --shadow-card: 0 2px 6px #0001;
 }
 
 *,

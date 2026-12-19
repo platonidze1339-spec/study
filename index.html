@@ -2,7 +2,7 @@
 <html lang="ru">
 <head>
   <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
   <title>Фокус — Учёба и План</title>
 
   <!-- iOS Native PWA Meta -->
@@ -13,6 +13,21 @@
   <meta name="theme-color" content="#F5F5F7" />
   <meta name="format-detection" content="telephone=no" />
 
+  <script>
+    (() => {
+      const root = document.documentElement;
+      const scheme = matchMedia('(prefers-color-scheme: dark)');
+      try { root.dataset.appearance = localStorage.getItem('focus.appearance') || 'auto'; } catch {}
+      function updateTheme() {
+        const dark = root.dataset.appearance === 'dark' || (root.dataset.appearance !== 'light' && scheme.matches);
+        root.dataset.theme = dark ? 'dark' : 'light';
+        document.querySelector('meta[name=theme-color]').content = dark ? '#14151D' : '#F6F7F9';
+      }
+      scheme.addEventListener?.('change', updateTheme);
+      addEventListener('focus-appearance', updateTheme);
+      updateTheme();
+    })();
+  </script>
   <link rel="manifest" href="./manifest.webmanifest" />
   <link rel="icon" type="image/svg+xml" href="./assets/icons/icon.svg" />
   <link rel="apple-touch-icon" href="./assets/icons/icon.svg" />
@@ -21,6 +36,7 @@
   <link rel="stylesheet" href="./styles/layout.css" />
   <link rel="stylesheet" href="./styles/components.css" />
   <link rel="stylesheet" href="./styles/notebook.css" />
+  <link rel="stylesheet" href="./styles/study.css" />
 </head>
 <body>
   <div id="focus-island-root"></div>

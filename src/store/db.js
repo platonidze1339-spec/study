@@ -1,3 +1,4 @@
+import { dropDrafts, studyDay } from '../utils/practice.js';
 import { DEMO_DATA, PERSONAL_EMPTY_DATA } from './seed.js';
 import { cleanNoteHtml, normalizeStudyGrid } from '../utils/noteBlocks.js';
 import { normalizeChronology } from '../utils/chronology.js';
@@ -25,7 +26,7 @@ class StudyStore {
     this.change = 0;
     this.busy = false;
     this.ready = false;
-    this.showSyncStrip = true;
+    this.showSyncStrip = false;
     this.sideNoteTools = false;
     this.saveDebounceTimer = null;
     this.lastSavedAt = null;
@@ -39,13 +40,13 @@ class StudyStore {
 
   async load() {
     try {
-      this.showSyncStrip = localStorage.getItem(STRIP_PREFERENCE) !== 'false';
+      this.showSyncStrip = localStorage.getItem(STRIP_PREFERENCE) === 'true';
       this.sideNoteTools = localStorage.getItem(NOTE_TOOLS_PREFERENCE) === 'true';
     }
     catch { /* Use the default if browser settings block storage. */ }
     window.addEventListener('storage', event => {
       if (event.key === STRIP_PREFERENCE) {
-        this.showSyncStrip = event.newValue !== 'false';
+        this.showSyncStrip = event.newValue === 'true';
         this.onStatus?.();
       } else if (event.key === NOTE_TOOLS_PREFERENCE) {
         this.sideNoteTools = event.newValue === 'true';
@@ -207,7 +208,7 @@ class StudyStore {
   }
 
   editing() {
-    return Boolean(document.querySelector('#modal-root:not(:empty), input:focus, textarea:focus, select:focus, [contenteditable]:focus, #btn-finish-test, #test-result'));
+    return Boolean(document.querySelector('#modal-root:not(:empty), input:focus, textarea:focus, select:focus, [contenteditable]:focus, #btn-finish-test, #test-result, [data-review-session]'));
   }
 
   loadFallbackLocalStorage(mode) {
@@ -342,6 +343,7 @@ class StudyStore {
   }
 
   deleteSubject(subjectId) {
+    dropDrafts(this.state, d=>d.subjectId===subjectId || d.session?.questions.some(q=>q._originSubjectId===subjectId));
     this.state.subjects = this.state.subjects.filter((s) => s.id !== subjectId);
     if (this.state.profile.studySubjectId === subjectId) this.state.profile.studySubjectId = null;
     if (this.state.profile.lastSubjectId === subjectId) {
@@ -418,10 +420,33 @@ class StudyStore {
     this.save(false, true);
   }
 
+  setReviewRequested(subjectId, topicIds, requested) {
+    const ids = new Set(topicIds);
+    let changed = 0;
+    for (const topic of this.getSubject(subjectId)?.topics || []) {
+      if (!ids.has(topic.id) || !!topic.reviewRequested === requested) continue;
+      if (requested) topic.reviewRequested = true;
+      else delete topic.reviewRequested;
+      changed++;
+    }
+    if (changed) this.save(false, true);
+    return changed;
+  }
+
   markTopicReviewed(subjectId, topicId, silent = false) {
     const subj = this.getSubject(subjectId);
     const topic = subj?.topics.find((t) => t.id === topicId);
-    if (!topic || !topic.completed) return null;
+    if (!topic || (!topic.completed && !topic.reviewRequested)) return null;
+
+    // An extra review does not complete a topic or move its scheduled date.
+    if (topic.reviewRequested) {
+      delete topic.reviewRequested;
+      if (!isTopicDueForReview(topic)) {
+        topic.lastReviewedAt = new Date().toISOString();
+        this.save(silent, true);
+        return null;
+      }
+    }
 
     const nextStage = Math.min((topic.reviewStage ?? 0) + 1, REVIEW_INTERVAL_DAYS.length - 1);
     topic.reviewStage = nextStage;
@@ -438,17 +463,18 @@ class StudyStore {
 
     for (const subj of subjects) {
       for (const topic of subj.topics || []) {
-        if (isTopicDueForReview(topic, now)) {
-          const overdueDays = Math.max(
-            0,
-            Math.floor((now.getTime() - new Date(topic.nextReviewAt).getTime()) / (1000 * 60 * 60 * 24))
-          );
+        const scheduled = isTopicDueForReview(topic, now);
+        if (scheduled || topic.reviewRequested) {
+          const overdueDays = scheduled
+            ? Math.floor((now.getTime() - new Date(topic.nextReviewAt).getTime()) / 86400000)
+            : 0;
           list.push({
             subject: subj,
             topic,
             stage: topic.reviewStage ?? 0,
-            nextIntervalDays:
-              REVIEW_INTERVAL_DAYS[Math.min((topic.reviewStage ?? 0) + 1, REVIEW_INTERVAL_DAYS.length - 1)],
+            nextIntervalDays: scheduled
+              ? REVIEW_INTERVAL_DAYS[Math.min((topic.reviewStage ?? 0) + 1, REVIEW_INTERVAL_DAYS.length - 1)]
+              : null,
             overdueDays
           });
         }
@@ -561,12 +587,22 @@ class StudyStore {
   }
 
   deleteTopic(subjectId, topicId) {
+    return this.deletePlanTopics(subjectId, new Set([topicId]));
+  }
+
+  deleteModule(subjectId, module) {
+    const topics = this.getSubject(subjectId)?.topics || [];
+    return this.deletePlanTopics(subjectId, new Set(topics.filter(t => t.module === module).map(t => t.id)));
+  }
+
+  deletePlanTopics(subjectId, ids) {
     const subj = this.getSubject(subjectId);
-    if (!subj) return;
-    subj.topics = subj.topics.filter((t) => t.id !== topicId);
+    if (!subj || !subj.topics.some(t => ids.has(t.id))) return;
+    dropDrafts(this.state, d=>ids.has(d.topicId) || d.session?.questions?.some(q=>ids.has(q._originTopicId)));
+    subj.topics = subj.topics.filter(t => !ids.has(t.id));
     // Keep any child material accessible as independent topics.
-    for (const t of subj.topics) if (t.parentId === topicId) delete t.parentId;
-    if (subj.activeTopicId === topicId) {
+    for (const t of subj.topics) if (ids.has(t.parentId)) delete t.parentId;
+    if (ids.has(subj.activeTopicId)) {
       subj.activeTopicId = subj.topics.find((t) => !t.completed)?.id || subj.topics[0]?.id || null;
     }
     this.save(false, true);
@@ -800,6 +836,7 @@ class StudyStore {
   }
 
   addCustomTestFromCode(testObj, silent = false) {
+    if (testObj.id && !silent) dropDrafts(this.state, d=>d.testId===testObj.id);
     const clean = {
       ...testObj,
       id: testObj.id || uid('test'),
@@ -814,11 +851,13 @@ class StudyStore {
   }
 
   deleteCustomTest(testId) {
+    dropDrafts(this.state, d=>d.testId===testId);
     this.state.customTests = (this.state.customTests || []).filter((t) => t.id !== testId);
     this.save(false, true);
   }
 
   clearNumberDrills(subjectId, ids) {
+    dropDrafts(this.state, d=>d.subjectId===subjectId && d.fipi && ids.has(d.testId));
     this.state.customTests = (this.state.customTests || []).filter(t =>
       t.subjectId !== subjectId || t.fipiKind !== 'number_drill' || !ids.has(t.id));
     this.save(false, true);
@@ -828,6 +867,8 @@ class StudyStore {
     const mistakes = this.state.mistakes || [];
     const remaining = subjectId === null ? [] : mistakes.filter(m => m.subjectId !== subjectId);
     if (remaining.length === mistakes.length) return;
+    dropDrafts(this.state, d=>d.session?.isMistakeDrill && (!subjectId || d.subjectId===subjectId ||
+      d.session.questions.some(q=>q._originSubjectId===subjectId)));
     this.state.mistakes = remaining;
     this.save(silent, true);
   }
@@ -975,13 +1016,13 @@ class StudyStore {
       id: uid('fs'),
       subjectId,
       minutes,
-      date: new Date().toISOString().slice(0, 10)
+      date: studyDay()
     });
     this.save(this.editing(), true);
   }
 
   getTodayFocusMinutes() {
-    const today = new Date().toISOString().slice(0, 10);
+    const today = studyDay();
     return (this.state.focusSessions || [])
       .filter((s) => s.date === today)
       .reduce((sum, s) => sum + (s.minutes || 0), 0);

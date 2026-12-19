@@ -1,4 +1,6 @@
-import { addStudyButton } from '../utils/generate.js';
+import { blockText } from '../utils/noteBlocks.js';
+import { renderCardSession } from './review.js';
+import { addStudyButton, copyStudyPrompt, promptWithWishes } from '../utils/generate.js';
 import { buildPlanPrompt, parseStudyPlan } from '../utils/studyPlan.js';
 import { store } from '../store/db.js';
 import { ICONS, escapeHtml, openModal, showToast } from '../utils/helpers.js';
@@ -8,7 +10,7 @@ import {
   parseAiJsonLenient,
   salvageObjectsFromBrokenArray
 } from '../utils/aiJsonParser.js';
-import { openPromptReadonlyModal, renderTopicNotesEditor } from './editor.js';
+import { renderTopicNotesEditor } from './editor.js';
 import { renderTopicTestsView } from './tests.js';
 import { openNoteSearch } from './noteSearch.js';
 
@@ -33,9 +35,9 @@ export function renderSubjectView(container, nav, viewState) {
   container.innerHTML = `
     <div class="ios-topbar">
       <div class="ios-topbar-inner">
-        <button class="btn btn-soft btn-sm" id="btn-back-home" aria-label="Сегодня" style="padding:6px 11px;">
+        <button class="btn btn-soft btn-sm" id="btn-back-home" aria-label="Главная" style="padding:6px 11px;">
           <span style="width:16px;height:16px;display:inline-flex;">${ICONS.chevronLeft}</span>
-          <span>Сегодня</span>
+          <span>Главная</span>
         </button>
 
         <div style="display:flex; align-items:center; gap:8px; min-width:0;">
@@ -73,7 +75,7 @@ export function renderSubjectView(container, nav, viewState) {
       </div>
 
       ${
-        activeTopic
+        activeTopic && subTab!=='plan'
           ? `
         <div class="topic-context-bar">
           <div class="topic-context-info">
@@ -147,23 +149,23 @@ export function renderSubjectView(container, nav, viewState) {
   }
 
   if (subTab === 'plan') {
-    renderPlanSubTab(mount, subject, activeTopic, nav);
+    renderPlanSubTab(mount, subject, activeTopic, nav, options);
   } else if (subTab === 'notes') {
     viewState.options = {};
     renderTopicNotesEditor(mount, subject, activeTopic, nav, options.noteIndex);
   } else if (subTab === 'tests') {
     renderTopicTestsView(mount, subject, activeTopic, options);
   } else if (subTab === 'cards') {
-    renderFlashcardsSubTab(mount, subject, activeTopic);
+    viewState.options={};
+    renderFlashcardsSubTab(mount, subject, activeTopic, options.cardIndex);
   }
 }
 
-function renderPlanSubTab(mount, subject, activeTopic, nav) {
+function renderPlanSubTab(mount, subject, activeTopic, nav, options) {
   const total = subject.topics.length;
   const done = subject.topics.filter((t) => t.completed).length;
   const pct = total > 0 ? Math.round((done / total) * 100) : 0;
   const canBlitz = Boolean(store.buildClosedTopicsBlitzTest(subject.id, 1));
-  const dueList = store.getDueReviewTopics(subject.id);
 
   const groups = [];
   for (let i = 0; i < subject.topics.length; i++) {
@@ -176,210 +178,199 @@ function renderPlanSubTab(mount, subject, activeTopic, nav) {
     g.items.push({ topic: t, index: i });
   }
 
-  const activeIndex = activeTopic ? subject.topics.findIndex((t) => t.id === activeTopic.id) : -1;
-  const hasOpenBeforeActive =
-    activeIndex > 0 && subject.topics.slice(0, activeIndex).some((t) => !t.completed);
+  const activeIndex = subject.topics.indexOf(activeTopic);
+  const allowClose=activeIndex>0 && subject.topics.slice(0,activeIndex).some(t=>!t.completed);
+  const expanded=options.expanded ??= new Map();
+  const resources=new Map(subject.topics.map(t=>[t.id,{
+    note:!!store.getTopicNote(t.id),cards:store.getFlashcards(t.id).length,
+    tests:store.getTestsForTopic(subject.id,t.id).length
+  }]));
+  const status=topic=>topic.completed?'done':
+    topic===activeTopic || Object.values(resources.get(topic.id)).some(Boolean)?'active':'new';
+  mount.innerHTML=`
+    <section class="card plan-intro">
+      <div class="flow-row"><h2 class="section-title">План подготовки</h2><strong>${done} / ${total} · ${pct}%</strong></div>
+      <div class="progress-track"><div class="progress-fill" style="width:${pct}%;background:${subject.color}"></div></div>
+      <div class="study-actions">
+        <button class="btn btn-primary btn-sm" id="plan-ai">План ЕГЭ с ИИ</button>
+        <button class="btn btn-soft btn-sm" id="plan-search" title="Поиск по материалам">Поиск</button>
+        ${canBlitz?'<button class="btn btn-soft-blue btn-sm" id="btn-plan-blitz">Блиц</button>':''}
 
-  mount.innerHTML = `
-    <div class="card" style="margin-bottom:18px; padding:16px 18px;">
-      <div style="display:flex; align-items:center; justify-content:space-between; gap:10px; margin-bottom:8px; flex-wrap:wrap;">
-        <div>
-          <div style="font-size:15px; font-weight:650;">Маршрут изучения</div>
-          <div style="font-size:13px; color:var(--text-secondary);">
-            Тесты доступны из любой темы модуля. Конспекты и карточки у каждой темы свои.
-          </div>
-        </div>
-        <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
-          <button class="btn btn-soft-blue btn-sm" id="plan-ai">План ЕГЭ с ИИ</button>
-          <button class="btn btn-soft btn-sm" id="plan-search">Поиск в конспектах</button>
-          ${
-            canBlitz
-              ? `<button class="btn btn-soft-blue btn-sm" id="btn-plan-blitz">
-                  <span style="width:14px;height:14px;display:inline-flex;">${ICONS.refresh}</span>
-                  <span>Блиц по закрытым</span>
-                </button>`
-              : ''
-          }
-          <span class="pill-badge tabular" style="background:${subject.softBg}; color:${subject.color};">
-            ${done} из ${total} (${pct}%)
-          </span>
-        </div>
       </div>
-      <div class="progress-track" style="height:7px;">
-        <div class="progress-fill" style="width:${pct}%; background:${subject.color};"></div>
-      </div>
+    </section>
+    ${total?`<div class="plan-filters">
+      <input type="search" class="ege-input" aria-label="Поиск по плану" placeholder="Тема или модуль" value="${escapeHtml(options.query || '')}">
+      <select class="ege-input" aria-label="Фильтр тем">
+        <option value="">Все темы</option><option value="active">Изучаю</option>
+        <option value="new">Не начато</option><option value="due">Повторить</option>
+        <option value="done">Завершено</option><option value="starred">Избранное</option>
+      </select>
+    </div><div class="module-stack"></div>`:`<div class="empty-state">
+      <strong>С чего начнём?</strong>
+      <p class="study-muted">Составьте план с ИИ или добавьте первую тему вручную.</p>
+      <button class="btn btn-soft-blue" id="btn-empty-plan-add">+ Добавить тему</button>
+    </div>`}`;
+  const get=sel=>mount.querySelector(sel);
+  get('#plan-search').onclick=()=>openNoteSearch(nav,subject);
+  get('#plan-ai').onclick=()=>openStudyPlanModal(subject);
+  get('#btn-plan-blitz')?.addEventListener('click',()=>nav.openSubject(subject.id,'tests',{runBlitz:true}));
+  get('#btn-empty-plan-add')?.addEventListener('click',()=>openAddTopicModal(subject));
+  if (!total) return;
 
-      ${
-        dueList.length > 0
-          ? `<div style="margin-top:11px; padding-top:10px; border-top:1px solid var(--border-hairline); font-size:13px; color:var(--ios-amber); display:flex; align-items:center; justify-content:space-between; gap:8px; flex-wrap:wrap;">
-              <span>Пора освежить по кривой памяти: <b>${dueList.length}</b> тем.</span>
-              <span style="font-size:12px; color:var(--text-secondary);">Интервалы: 3 → 7 → 21 → 45 дн.</span>
-            </div>`
-          : ''
+  const openTopic=(topic,tab)=>{
+    store.setActiveTopic(subject.id,topic.id,true);
+    nav.openSubject(subject.id,tab);
+  };
+  const more=topic=>openModal((sheet,close)=>{
+    sheet.innerHTML=`<div class="flow-row"><h3>${escapeHtml(topic.title)}</h3>
+      <button class="btn btn-soft btn-sm" data-cancel>Закрыть</button></div>
+      <div class="action-list">
+        <button data-tests>Тесты модуля</button>
+        <button data-cards>Карточки темы</button>
+        <button data-review>${topic.reviewRequested?'Снять отметку о повторении':'Добавить в повторение'}</button>
+        ${topic.reviewRequested || isTopicDueForReview(topic)?'<button data-reviewed>Уже повторил</button>':''}
+        <button data-star>${topic.starred?'Убрать из избранного':'В избранное'}</button>
+        <button data-edit>Переименовать тему</button>
+        ${topic.parentId?'':'<button data-sub>Добавить подтему</button>'}
+        ${topic!==activeTopic?'<button data-select>Сделать текущей</button>':''}
+        ${allowClose && topic===activeTopic?'<button data-before>Завершить все предыдущие темы</button>':''}
+        <button class="danger-link" data-delete>Удалить тему</button>
+      </div>`;
+    const bind=(sel,fn)=>sheet.querySelector(sel)?.addEventListener('click',()=>{close();fn();});
+    bind('[data-cancel]',()=>{});
+    bind('[data-tests]',()=>openTopic(topic,'tests'));
+    bind('[data-cards]',()=>openTopic(topic,'cards'));
+    bind('[data-review]',()=>store.setReviewRequested(subject.id,[topic.id],!topic.reviewRequested));
+    bind('[data-star]',()=>{topic.starred=!topic.starred;store.save(false,true);});
+    bind('[data-select]',()=>store.setActiveTopic(subject.id,topic.id));
+    bind('[data-sub]',()=>openAddTopicModal(subject,topic.module,topic));
+    bind('[data-reviewed]',()=>store.markTopicReviewed(subject.id,topic.id));
+    bind('[data-before]',()=>{
+      if(confirm('Завершить все темы до текущей?')) store.closePreviousAndFocusTopic(subject.id,topic.id);
+    });
+    bind('[data-edit]',()=>openModal((form,done)=>{
+      form.innerHTML=`<form class="action-list"><label>Название темы
+        <input required class="ege-input" value="${escapeHtml(topic.title)}"></label>
+        <button class="btn btn-primary">Сохранить</button>
+        <button class="btn btn-soft" type="button">Отмена</button></form>`;
+      form.querySelector('[type=button]').onclick=done;
+      form.querySelector('form').onsubmit=e=>{
+        e.preventDefault();
+        const title=form.querySelector('input').value.trim();
+        if(!title) return;
+        topic.title=title;done();store.save(false,true);
+      };
+    }));
+    bind('[data-delete]',()=>{
+      const children=subject.topics.some(t=>t.parentId===topic.id);
+      if(confirm('Удалить тему из плана?'+(children?' Подтемы останутся самостоятельными.':''))) {
+        store.deleteTopic(subject.id,topic.id);
       }
-
-      ${
-        hasOpenBeforeActive
-          ? `
-        <div style="margin-top:11px; padding-top:10px; border-top:1px solid var(--border-hairline); display:flex; align-items:center; justify-content:space-between; gap:10px; flex-wrap:wrap;">
-          <span style="font-size:13px; color:var(--text-secondary);">Начал сразу с шага ${activeIndex + 1}? Закрой предыдущие темы в 1 тап:</span>
-          <button class="btn btn-soft-blue btn-sm" id="btn-close-prev">Закрыть предыдущие</button>
+    });
+  });
+  const moduleMenu=({module,items})=>openModal((sheet,close)=>{
+    const name=module || 'Основной план';
+    const ids=items.map(({topic})=>topic.id);
+    const marked=items.filter(({topic})=>topic.reviewRequested).length;
+    sheet.innerHTML=`<div class="flow-row"><h3>${escapeHtml(name)}</h3>
+      <button class="btn btn-soft btn-sm" data-cancel>Закрыть</button></div>
+      <p class="study-muted">Отмечено для повторения · ${marked} из ${ids.length}. Действия охватывают все темы и подтемы модуля, включая скрытые фильтром.</p>
+      <div class="action-list">
+        ${marked<ids.length?'<button data-request>Добавить весь модуль в повторение</button>':''}
+        ${marked?'<button data-unmark>Снять отметки о повторении со всего модуля</button>':''}
+        <button class="danger-link" data-remove>Удалить модуль</button>
+      </div>`;
+    sheet.querySelector('[data-cancel]').onclick=close;
+    const mark=requested=>{
+      close();
+      store.setReviewRequested(subject.id,ids,requested);
+      showToast(requested?'Модуль добавлен в «Повторение»':'Ручные отметки сняты');
+    };
+    sheet.querySelector('[data-request]')?.addEventListener('click',()=>mark(true));
+    sheet.querySelector('[data-unmark]')?.addEventListener('click',()=>mark(false));
+    sheet.querySelector('[data-remove]').onclick=()=>{
+      if (!confirm(`Удалить модуль «${name}» из плана? Тем и подтем — ${ids.length}. Их материалы станут недоступны из плана. Незавершённые попытки по этим темам будут удалены.`)) return;
+      close();
+      expanded.delete(module);
+      store.deleteModule(subject.id,module);
+      showToast('Модуль удалён из плана');
+    };
+  });
+  const stack=get('.module-stack');
+  function drawModules() {
+    const term=(options.query || '').trim().toLowerCase().replaceAll('ё','е');
+    const filter=options.filter;
+    stack.innerHTML=groups.map(({module,items},i)=>{
+      const matches=items.filter(({topic})=>
+        (!filter || (filter==='starred'?topic.starred:filter==='due'?topic.reviewRequested || isTopicDueForReview(topic):filter===status(topic))) &&
+        (!term || (module+' '+topic.title).toLowerCase().replaceAll('ё','е').includes(term)));
+      if(!matches.length)return '';
+      const open=term || filter || (expanded.get(module) ?? items.some(row=>row.topic===activeTopic));
+      const count=items.filter(x=>x.topic.completed).length;
+      const marked=items.filter(x=>x.topic.reviewRequested).length;
+      const parents=new Set(matches.map(row=>row.topic.id));
+      return `<details class="plan-module card" data-module="${i}" ${open?'open':''}>
+        <summary>
+          <span class="module-icon">${count===items.length?ICONS.check:ICONS.book}</span>
+          <span class="module-name"><small>Модуль ${i+1}${marked?' · Повторить '+marked+'/'+items.length:''}</small>${escapeHtml(module || 'Основной план')}</span>
+          <span class="module-progress tabular ${count===items.length?'complete':''}">
+            ${count} / ${items.length}
+            <span class="progress-track"><span class="progress-fill" style="width:${100*count/items.length}%"></span></span>
+          </span>${ICONS.chevronRight}</summary>
+        <div class="module-actions">
+          <button class="section-link" data-add="${i}">+ Тема</button>
+          <button class="section-link" data-module-menu="${i}">Действия с модулем ⋯</button>
         </div>
-      `
-          : ''
+        ${matches.map(({topic,index},j)=>{
+          const current=topic===activeTopic;
+          const {note,cards,tests}=resources.get(topic.id);
+          const parent=topic.parentId && !parents.has(topic.parentId) && subject.topics.find(t=>t.id===topic.parentId);
+          const nested=topic.parentId && !parent;
+          const hints=[
+            current?'<span class="topic-status">Текущая</span>':'',
+            topic.reviewRequested?'<span class="topic-due">На повторении</span>':
+              isTopicDueForReview(topic)?'<span class="topic-due">Пора повторить</span>':'',
+            topic.starred?'<span class="topic-star">★ Избранное</span>':'',
+            note?`<span>${ICONS.book}Конспект</span>`:'',
+            tests?`<span>${ICONS.pen}Тесты · ${tests}</span>`:'',
+            cards?`<span>${ICONS.layers}Карточки · ${cards}</span>`:''
+          ].join('');
+          return `<div class="topic-line ${current?'current':''} ${topic.completed?'finished':''} ${nested?'indent':''} ${nested && matches[j+1]?.topic.parentId!==topic.parentId?'last-child':''}">
+            <button data-complete="${index}" aria-pressed="${!!topic.completed}" aria-label="${topic.completed?'Вернуть в работу':'Завершить тему'} «${escapeHtml(topic.title)}»">
+              <span>${topic.completed?ICONS.check:''}</span></button>
+            <button class="flow-title" data-open="${index}" ${current?'aria-current="step"':''}>
+              ${parent?`<small>${escapeHtml(parent.title)}</small>`:''}${escapeHtml(topic.title)}
+              ${hints?`<small class="topic-hints">${hints}</small>`:''}</button>
+            <button class="topic-more" data-more="${index}" aria-label="Действия с темой «${escapeHtml(topic.title)}»">⋯</button>
+          </div>`;
+        }).join('')}
+      </details>`;
+    }).join('') || '<p class="study-muted">По этому запросу тем нет. Измените поиск или фильтр.</p>';
+    stack.querySelectorAll('details').forEach(el=>el.ontoggle=()=>{
+      if (!term && !filter && el.isConnected) expanded.set(groups[el.dataset.module].module,el.open);
+    });
+  }
+  stack.onclick=e=>{
+    const btn=e.target.closest('button');
+    if(!btn)return;
+    const {open,more:menu,complete,add,moduleMenu:group}=btn.dataset;
+    if(group!=null) moduleMenu(groups[group]);
+    if(open!=null) openTopic(subject.topics[open],'notes');
+    if(menu!=null) more(subject.topics[menu]);
+    if(complete!=null) {
+      const current=subject.topics[complete];
+      if (!current.completed && current===activeTopic) {
+        const next=subject.topics.slice(Number(complete)+1).find(t=>!t.completed);
+        if(next)expanded.set(next.module,true);
       }
-    </div>
-
-    ${
-      groups.length === 0
-        ? `<div class="empty-state">
-            <div class="empty-icon" style="background:${subject.softBg}; color:${subject.color};">${ICONS.layers}</div>
-            <div style="font-weight:650;">План предмета чист</div>
-            <p style="margin:0; font-size:14px; color:var(--text-secondary); max-width:380px;">
-              Составьте свой пошаговый план изучения по блокам или кодификатору.
-            </p>
-            <button class="btn btn-primary btn-sm" id="btn-empty-plan-add" style="margin-top:6px;">+ Добавить первую тему</button>
-          </div>`
-        : groups
-            .map(
-              (group, groupIndex) => `
-          <div class="module-group">
-            <div class="module-title-row">
-              <div>
-                <div class="module-title">${escapeHtml(group.module)}</div>
-                <small class="study-muted tabular">${group.items.filter(x => x.topic.completed).length} из ${group.items.length}</small>
-              </div>
-              <div class="study-actions">
-                <button class="btn btn-soft-blue btn-sm" data-module-add="${groupIndex}">+ Тема</button>
-
-              </div>
-            </div>
-            <div class="plan-list">
-              ${group.items
-                .map(({ topic, index }) => {
-                  const isCurrent = activeTopic?.id === topic.id;
-                  const hasNote = Boolean(store.getTopicNote(topic.id));
-                  const testCnt = store.getTestsForTopic(subject.id, topic.id).length;
-                  const cardCnt = store.getFlashcards(topic.id).length;
-                  const isEmptyWorkspace = !hasNote && testCnt === 0 && cardCnt === 0;
-                  const dueReview = isTopicDueForReview(topic);
-
-                  return `
-                    <div class="plan-item ${topic.parentId ? 'plan-child' : ''} ${isCurrent ? 'is-selected' : ''} ${topic.completed ? 'is-completed' : ''}">
-                      <button class="plan-check ${topic.completed ? 'completed' : isCurrent ? 'current' : ''}"
-                        data-toggle-complete="${topic.id}"
-                        title="${topic.completed ? 'Вернуть тему в работу' : 'Закрыть тему'}">
-                        <span style="width:13px;height:13px;display:inline-flex;">
-                          ${topic.completed ? ICONS.check : ''}
-                        </span>
-                      </button>
-
-                      <div class="plan-body" data-select-topic="${topic.id}">
-                        <div class="plan-topic-title">
-                          <span class="tabular" style="color:var(--text-tertiary); font-size:13px; margin-right:5px;">${String(index + 1).padStart(2, '0')}</span>
-                          ${escapeHtml(topic.title)}
-                        </div>
-                        <div class="plan-badges">
-                          ${isCurrent ? `<span class="micro-tag current-tag">Сейчас здесь</span>` : ''}
-                          ${dueReview ? `<span class="micro-tag" style="background:var(--ios-amber-soft); color:var(--ios-amber); font-weight:600;">Пора освежить</span>` : ''}
-                          ${hasNote ? `<span class="micro-tag">Конспект</span>` : ''}
-                          ${testCnt > 0 ? `<span class="micro-tag">Тесты: ${testCnt}</span>` : ''}
-                          ${cardCnt > 0 ? `<span class="micro-tag">Карточки: ${cardCnt}</span>` : ''}
-                          ${isEmptyWorkspace ? `<span class="micro-tag" style="opacity:0.65;">Чистый лист</span>` : ''}
-                        </div>
-                      </div>
-
-                      <div class="study-actions plan-actions">
-                        ${topic.parentId ? '' : `<button class="btn btn-soft btn-sm" data-subtopic="${index}">+ Подтема</button>`}
-                        ${
-                          dueReview
-                            ? `<button class="btn btn-sm" style="background:var(--ios-amber-soft); color:var(--ios-amber);" data-mark-reviewed="${topic.id}" title="Отметить повторение темы">Освежил ✓</button>`
-                            : ''
-                        }
-                        ${
-                          isCurrent
-                            ? `<button class="btn btn-soft-blue btn-sm" data-open-notes="${topic.id}">К теме →</button>`
-                            : `<button class="btn btn-soft btn-sm" data-select-topic="${topic.id}">Выбрать</button>`
-                        }
-                        <button class="icon-btn" style="width:28px;height:28px;opacity:0.55;" data-delete-topic="${topic.id}" title="Удалить тему">
-                          <span style="width:14px;height:14px;display:inline-flex;">${ICONS.trash}</span>
-                        </button>
-                      </div>
-                    </div>
-                  `;
-                })
-                .join('')}
-            </div>
-          </div>
-        `
-            )
-            .join('')
+      store.toggleTopicCompleted(subject.id,current.id);
     }
-  `;
-
-  mount.querySelector('#plan-search').onclick = () => openNoteSearch(nav, subject);
-  mount.querySelector('#plan-ai').onclick = () => openStudyPlanModal(subject);
-  mount.querySelectorAll('[data-module-add]').forEach(btn => {
-    btn.onclick = () => openAddTopicModal(subject, groups[btn.dataset.moduleAdd].module);
-  });
-  mount.querySelectorAll('[data-subtopic]').forEach(btn => {
-    const parent = subject.topics[btn.dataset.subtopic];
-    btn.onclick = () => openAddTopicModal(subject, parent.module, parent);
-  });
-  mount.querySelector('#btn-empty-plan-add')?.addEventListener('click', () =>
-    openAddTopicModal(subject)
-  );
-
-  mount.querySelector('#btn-plan-blitz')?.addEventListener('click', () => {
-    nav.openSubject(subject.id, 'tests', { runBlitz: true });
-  });
-
-  mount.querySelector('#btn-close-prev')?.addEventListener('click', () => {
-    store.closePreviousAndFocusTopic(subject.id, activeTopic.id);
-    showToast('Все предыдущие темы плана закрыты');
-  });
-
-  mount.querySelectorAll('[data-mark-reviewed]').forEach((btn) => {
-    btn.addEventListener('click', (e) => {
-      e.stopPropagation();
-      const tid = btn.getAttribute('data-mark-reviewed');
-      const nextDays = store.markTopicReviewed(subject.id, tid);
-      showToast(`Отлично! Следующее повторение через ${nextDays || 7} дн.`);
-    });
-  });
-
-  mount.querySelectorAll('[data-toggle-complete]').forEach((btn) => {
-    btn.addEventListener('click', (e) => {
-      e.stopPropagation();
-      store.toggleTopicCompleted(subject.id, btn.getAttribute('data-toggle-complete'));
-    });
-  });
-
-  mount.querySelectorAll('[data-select-topic]').forEach((el) => {
-    el.addEventListener('click', () => {
-      const tid = el.getAttribute('data-select-topic');
-      store.setActiveTopic(subject.id, tid);
-      const picked = subject.topics.find((t) => t.id === tid);
-      showToast(`Активная тема: ${picked?.title || ''}`);
-    });
-  });
-
-  mount.querySelectorAll('[data-open-notes]').forEach((btn) => {
-    btn.addEventListener('click', () => {
-      nav.openSubject(subject.id, 'notes');
-    });
-  });
-
-  mount.querySelectorAll('[data-delete-topic]').forEach((btn) => {
-    btn.addEventListener('click', (e) => {
-      e.stopPropagation();
-      const id = btn.dataset.deleteTopic;
-      const hasChildren = subject.topics.some(t => t.parentId === id);
-      if (!confirm(`Убрать тему из плана?${hasChildren ? ' Подтемы останутся самостоятельными темами.' : ''}`)) return;
-      store.deleteTopic(subject.id, id);
-      showToast('Тема удалена из плана');
-    });
-  });
+    if(add!=null) openAddTopicModal(subject,groups[add].module);
+  };
+  get('.plan-filters select').value=options.filter || '';
+  get('.plan-filters select').onchange=e=>{options.filter=e.target.value;drawModules();};
+  get('.plan-filters input').oninput=e=>{options.query=e.target.value;drawModules();};
+  drawModules();
 }
 
 function openStudyPlanModal(subject) {
@@ -394,6 +385,8 @@ function openStudyPlanModal(subject) {
           <input type="checkbox" id="plan-children" style="width:20px;height:20px">
           Добавить по 2–3 подтемы к каждой теме
         </label>
+        <label for="plan-wishes">Дополнительные пожелания</label>
+        <textarea class="ege-input" id="plan-wishes" rows="2" placeholder="Например, только история России, без всеобщей истории"></textarea>
         <details><summary>Посмотреть промпт</summary>
           <textarea class="ege-input" aria-label="Промпт ИИ" readonly rows="6" id="plan-text"></textarea>
         </details>
@@ -420,7 +413,7 @@ function openStudyPlanModal(subject) {
       submit.disabled = !response.value.trim();
     }
     function updatePrompt() {
-      prompt.value = buildPlanPrompt(subject, toggle.checked);
+      prompt.value = promptWithWishes(buildPlanPrompt(subject, toggle.checked), find('#plan-wishes').value);
       find('#plan-info').textContent = 'Существующие темы и прогресс сохранятся. Совпадения внутри модуля пропускаются.' +
         (toggle.checked ? '' : ' Подтемы из ответа не добавятся.');
       resetPreview();
@@ -431,17 +424,8 @@ function openStudyPlanModal(subject) {
       updatePrompt();
     };
     find('#plan-close').onclick = close;
-    find('#plan-copy').onclick = async () => {
-      try {
-        await navigator.clipboard.writeText(prompt.value);
-        showToast('Промпт плана скопирован');
-      } catch {
-        find('details').open = true;
-        prompt.focus();
-        prompt.select();
-        showToast('Скопируйте выделенный промпт вручную');
-      }
-    };
+    find('#plan-wishes').oninput = updatePrompt;
+    find('#plan-copy').onclick = () => copyStudyPrompt(prompt);
     response.oninput = resetPreview;
     submit.onclick = () => {
       try {
@@ -466,9 +450,9 @@ function openStudyPlanModal(subject) {
   });
 }
 
-function renderFlashcardsSubTab(mount, subject, activeTopic) {
+function renderFlashcardsSubTab(mount, subject, activeTopic, cardIndex = 0) {
   let cards = store.getFlashcards(activeTopic.id);
-  let idx = 0;
+  let idx = cardIndex;
   let flipped = false;
 
   const makeCardsPrompt = () => `Создай набор карточек активного припоминания (термины, даты, формулы, исключения) по предмету «${subject.name}» на тему «${activeTopic.title}».
@@ -477,15 +461,6 @@ function renderFlashcardsSubTab(mount, subject, activeTopic) {
 [
   { "front": "Термин / Дата / Формула", "back": "Точный краткий ответ" }
 ]`;
-  const copyCardsAiPrompt = () => {
-    const prompt = makeCardsPrompt();
-    if (navigator.clipboard?.writeText) {
-      navigator.clipboard.writeText(prompt).then(() => showToast('Промпт ИИ для карточек скопирован'));
-    } else {
-      openPromptReadonlyModal('Промпт ИИ для карточек', prompt);
-    }
-  };
-
   const openPasteCardsModal = () => {
     openModal((sheet, close) => {
       sheet.innerHTML = `
@@ -530,12 +505,11 @@ function renderFlashcardsSubTab(mount, subject, activeTopic) {
       <div style="display:flex; align-items:center; justify-content:space-between; gap:8px; margin-bottom:14px; flex-wrap:wrap;">
         <div>
           <div style="font-size:16px; font-weight:650;">Карточки темы</div>
-          <div style="font-size:13px; color:var(--text-secondary);">Поддерживаются мат. формулы через <code>$...$</code> и пачечный импорт от ИИ</div>
+          <div style="font-size:13px; color:var(--text-secondary);">Откройте тренировку, чтобы запланировать повторения.</div>
         </div>
         <div style="display:flex; gap:6px; flex-wrap:wrap;">
           <button class="btn btn-soft btn-sm" id="btn-fc-ai-prompt">Промпт ИИ</button>
           <button class="btn btn-soft-blue btn-sm" id="btn-fc-ai-paste">+ Код ИИ</button>
-          <button class="btn btn-primary btn-sm" id="btn-new-card">+ Вручную</button>
         </div>
       </div>
 
@@ -548,14 +522,11 @@ function renderFlashcardsSubTab(mount, subject, activeTopic) {
           <p style="margin:0; font-size:14px; color:var(--text-secondary); max-width:410px;">
             Тема «${escapeHtml(activeTopic.title)}» пуста. Сгенерируйте колоду карточек через ИИ или добавьте вручную.
           </p>
-          <div style="display:flex; gap:8px; margin-top:6px;">
-            <button class="btn btn-soft-blue btn-sm" id="btn-empty-fc-prompt">Промпт ИИ</button>
-            <button class="btn btn-primary btn-sm" id="btn-empty-fc-paste">+ Вставить код карточек</button>
-          </div>
         </div>
       `
           : `
-        <div class="flashcard-stage" id="flashcard-box">
+        <button class="btn btn-primary session-answer" id="practice-cards">Тренировка · ${cards.length}</button>
+        <button class="flashcard-stage" id="flashcard-box">
           <span class="micro-tag" style="margin-bottom:12px;">
             ${flipped ? 'Ответ / Оборот' : 'Вопрос / Термин'} · ${idx + 1} из ${cards.length}
           </span>
@@ -565,7 +536,7 @@ function renderFlashcardsSubTab(mount, subject, activeTopic) {
           <div style="font-size:12.5px; color:var(--text-tertiary); margin-top:18px;">
             Нажмите на карточку, чтобы перевернуть
           </div>
-        </div>
+        </button>
 
         <div style="display:flex; align-items:center; justify-content:space-between; margin-top:14px; gap:10px;">
           <button class="btn btn-soft btn-sm" id="fc-prev" ${idx === 0 ? 'disabled style="opacity:0.4;"' : ''}>← Назад</button>
@@ -608,24 +579,41 @@ function renderFlashcardsSubTab(mount, subject, activeTopic) {
       });
     };
 
-    mount.querySelector('#btn-new-card')?.addEventListener('click', openCardModal);
     addStudyButton(mount.querySelector('#btn-fc-ai-prompt'), 'Создать карточки', () => ({
       cards: true, prompt: makeCardsPrompt(), context: activeTopic.title,
+      note:store.getTopicNote(activeTopic.id)?.blocks.map(blockText).join('\n').trim(),
       save(list) {
         const added = store.importFlashcardsFromAi(activeTopic.id,list);
         draw();
         showToast('Добавлено карточек — ' + added);
       }
-    }));
-    mount.querySelector('#btn-fc-ai-prompt')?.addEventListener('click', copyCardsAiPrompt);
-    mount.querySelector('#btn-empty-fc-prompt')?.addEventListener('click', copyCardsAiPrompt);
+    }), {paste:mount.querySelector('#btn-fc-ai-paste'),manual:openCardModal});
     mount.querySelector('#btn-fc-ai-paste')?.addEventListener('click', openPasteCardsModal);
-    mount.querySelector('#btn-empty-fc-paste')?.addEventListener('click', openPasteCardsModal);
 
+    mount.querySelector('#practice-cards')?.addEventListener('click',()=>{
+      renderCardSession(mount,cards.map(card=>({subject,topic:activeTopic,card})),draw);
+    });
     mount.querySelector('#flashcard-box')?.addEventListener('click', () => {
       flipped = !flipped;
       draw();
     });
+    const stage=mount.querySelector('#flashcard-box');
+    if(stage) {
+      let start;
+      stage.ontouchstart=e=>{
+        const finger=e.touches[0];
+        start=e.touches.length===1 ? [finger.clientX,finger.clientY] : null;
+      };
+      stage.addEventListener('touchend',e=>{
+        if(!start)return;
+        const finger=e.changedTouches[0];
+        const dx=finger.clientX-start[0], dy=finger.clientY-start[1];
+        start=null;
+        if(Math.abs(dx)<55 || Math.abs(dy)>Math.abs(dx)/2)return;
+        if(e.cancelable)e.preventDefault();
+        mount.querySelector(dx<0?'#fc-next':'#fc-prev').click();
+      },{passive:false});
+    }
     mount.querySelector('#fc-prev')?.addEventListener('click', () => {
       if (idx > 0) {
         idx--;
@@ -641,6 +629,7 @@ function renderFlashcardsSubTab(mount, subject, activeTopic) {
       }
     });
     mount.querySelector('#fc-del')?.addEventListener('click', () => {
+      if (!confirm('Удалить карточку?')) return;
       store.deleteFlashcard(activeTopic.id, cards[idx].id);
       flipped = false;
       draw();

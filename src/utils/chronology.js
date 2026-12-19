@@ -1,8 +1,10 @@
 import {uid} from './helpers.js';
+import {normalizeFamily,familyText} from './familyTree.js';
 
 export const chronologyPrompt = '{"type":"chronology","title":"Название схемы","nodes":[{"name":"Начало","dates":"Годы","parent":null},{"name":"Первая ветвь","dates":"Годы","parent":0},{"name":"Вторая ветвь","dates":"Годы","parent":0}]}. У каждой записи name и dates — строки, parent — индекс предшественника в nodes с нуля. Только у первой записи parent равен null. Для общей рамки укажи одинаковую строку period у входящих в неё записей. Сохрани ветвление и все даты.';
 
 export function normalizeChronology(raw) {
+  if(raw?.kind==='family') return normalizeFamily(raw);
   if (!Array.isArray(raw?.nodes) || !raw.nodes.length || raw.nodes.length > 500) return null;
   const nodes = [];
   for (const [i,n] of raw.nodes.entries()) {
@@ -35,6 +37,7 @@ export function chronologyExample() {
 }
 
 export function chronologyText(b) {
+  if(b.kind==='family') return familyText(b);
   return [b.title,...b.nodes.map((n,i)=>[
     (i+1)+'.', n.name, n.dates, n.parent===null?'':'← '+(n.parent+1)+'. '+b.nodes[n.parent].name,
     n.period

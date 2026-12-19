@@ -1,3 +1,5 @@
+import { blockText } from '../utils/noteBlocks.js';
+import { draftId, dropDrafts, saveTestDraft } from '../utils/practice.js';
 import { addStudyButton } from '../utils/generate.js';
 import { store } from '../store/db.js';
 import {
@@ -14,6 +16,28 @@ import { convertPrimaryToSecondary, getMaxPrimaryForSubject } from '../utils/ege
 
 const RUS_LETTERS = ['А', 'Б', 'В', 'Г', 'Д', 'Е', 'Ж', 'З'];
 
+// Draw from the whole subject, including topics still in progress. Resolve
+// passages and original question IDs before taking questions out of a test.
+export function warmupTest(subject, tests, limit = 5) {
+  const pool = tests.flatMap(test => (test.questions || []).map((_, index) => ({test, index})));
+  const prepared = new Map();
+  const questions = [];
+  while (pool.length && questions.length < limit) {
+    const pick = Math.floor(Math.random() * pool.length);
+    const {test, index} = pool[pick];
+    pool[pick] = pool.at(-1);
+    pool.pop();
+    if (!prepared.has(test)) prepared.set(test, normalizeQuestionList(test.questions, test));
+    const q = prepared.get(test)[index];
+    questions.push({...q, id:'warmup_'+questions.length, _originQuestionId:q.id,
+      _originSubjectId:subject.id, _originTopicId:test.topicId, _originTestId:test.id,
+      _originTopicTitle:subject.topics.find(t=>t.id===test.topicId)?.title,
+      _originSubjectName:subject.shortName || subject.name});
+  }
+  return questions.length ? {id:uid('blitz_warmup'), subjectId:subject.id, isReviewBlitz:true,
+    title:'Разминка · '+subject.name, questions} : null;
+}
+
 export function normalizeQuestionList(rawQuestions = [], testMeta = {}) {
   const seenIds = new Set();
   const topPassage = String(testMeta?.passage ?? testMeta?.sourceText ?? '').trim();
@@ -26,7 +50,8 @@ export function normalizeQuestionList(rawQuestions = [], testMeta = {}) {
     // 1. Гарантируем строго уникальный строковый ID у каждого вопроса (исключает склейку ответов между вопросами!)
     let qid = String(q.id ?? '').trim();
     if (!qid || seenIds.has(qid)) {
-      qid = `q_${idx + 1}_${Math.random().toString(36).slice(2, 6)}`;
+      qid = `q_${idx + 1}`;
+      while (seenIds.has(qid)) qid += '_';
     }
     seenIds.add(qid);
     q.id = qid;
@@ -254,12 +279,9 @@ export function renderTopicTestsView(mount, subject, topic, options = {}) {
         </div>
         <div style="font-size:17px; font-weight:650;">В этом модуле пока нет тестов</div>
         <p style="margin:0; font-size:14px; color:var(--text-secondary); max-width:450px;">
-          Создайте тест для темы «${escapeHtml(topic?.title || '')}» или импортируйте готовый JSON.
+          Нажмите «Создать тест», чтобы добавить вопросы вручную, с помощью ИИ или из готового ответа.
         </p>
-        <div style="display:flex; gap:8px; margin-top:8px; flex-wrap:wrap; justify-content:center;">
-          <button class="btn btn-soft-blue btn-sm" id="btn-empty-copy-ai">Скопировать промпт темы</button>
-          <button class="btn btn-primary btn-sm" id="btn-empty-paste">+ Вставить код теста</button>
-        </div>
+
       </div>
     `
         : `
@@ -281,7 +303,7 @@ export function renderTopicTestsView(mount, subject, topic, options = {}) {
                   <div>
                     <div style="display:flex; align-items:center; gap:6px; flex-wrap:wrap; margin-bottom:6px;">
                       <span class="micro-tag" style="background:${t.source === 'code' ? 'var(--ios-indigo-soft)' : 'var(--ios-green-soft)'}; color:${t.source === 'code' ? 'var(--ios-indigo)' : 'var(--ios-green)'}; font-weight:600;">
-                        ${t.source === 'code' ? 'Файл кода' : 'Вставлен кодом'}
+                        ${t.source === 'code' ? 'Встроенный' : 'Мой тест'}
                       </span>
                       ${(t.tags || []).map((tag) => `<span class="micro-tag">${escapeHtml(tag)}</span>`).join('')}
                       ${
@@ -331,6 +353,9 @@ export function renderTopicTestsView(mount, subject, topic, options = {}) {
 
   addStudyButton(mount.querySelector('#btn-copy-ai-prompt'), 'Создать тест', () => ({
     context: topic.title,
+    note: store.getTopicNote(topic.id)?.blocks.map(blockText).join('\n').trim(),
+    errors: store.state.mistakes.filter(m=>m.subjectId===subject.id && m.topicId===topic.id)
+      .map(m=>m.question.prompt).join('\n'),
     prompt: buildAiTestPrompt(subject,topic).split('Вот исходный материал')[0],
     save(data) {
       data.subjectId = subject.id;
@@ -341,24 +366,9 @@ export function renderTopicTestsView(mount, subject, topic, options = {}) {
       renderTopicTestsView(mount,subject,topic);
       showToast('Тест добавлен в тему');
     }
-  }));
-  const copyPromptHandler = () => {
-    const promptText = buildAiTestPrompt(subject, topic);
-    if (navigator.clipboard?.writeText) {
-      navigator.clipboard.writeText(promptText).then(() => {
-        showToast('Промпт с ID этой темы скопирован для ИИ');
-      });
-    } else {
-      openPromptPreviewModal(promptText);
-    }
-  };
-
-  mount.querySelector('#btn-copy-ai-prompt')?.addEventListener('click', copyPromptHandler);
-  mount.querySelector('#btn-empty-copy-ai')?.addEventListener('click', copyPromptHandler);
-
+  }), {prompt:()=>buildAiTestPrompt(subject,topic),paste:mount.querySelector('#btn-paste-test-code'),manual:()=>openManualTest(subject,topic)});
   const openPasteHandler = () => openPasteCodeTestModal(mount, subject, topic);
   mount.querySelector('#btn-paste-test-code')?.addEventListener('click', openPasteHandler);
-  mount.querySelector('#btn-empty-paste')?.addEventListener('click', openPasteHandler);
 
   bindClearMistakes(mount, subject);
   mount.querySelector('[data-drill-mistakes]')?.addEventListener('click', () => {
@@ -371,6 +381,7 @@ export function renderTopicTestsView(mount, subject, topic, options = {}) {
 
   mount.querySelectorAll('[data-del-test]').forEach((btn) => {
     btn.addEventListener('click', () => {
+      if (!confirm('Удалить тест и его незавершённые попытки?')) return;
       store.deleteCustomTest(btn.getAttribute('data-del-test'));
       renderTopicTestsView(mount, subject, topic);
       showToast('Тест удалён');
@@ -393,7 +404,11 @@ export function renderTopicTestsView(mount, subject, topic, options = {}) {
 }
 
 export function renderActiveTestRunner(mount, subject, topic, testObj, mode = 'practice', runnerOpts = {}) {
+  const id = draftId(subject.id, testObj.id, mode);
+  const draft = store.state.testDrafts?.find(d=>d.id===id);
+  if (draft?.session) testObj = draft.session;
   const questions = normalizeQuestionList(testObj.questions || [], testObj);
+  if (!questions.length) return showToast('В тесте нет заданий');
   const exitCallback =
     typeof runnerOpts.onExit === 'function'
       ? runnerOpts.onExit
@@ -403,11 +418,16 @@ export function renderActiveTestRunner(mount, subject, topic, testObj, mode = 'p
     typeof runnerOpts.onDrillMistakes === 'function'
       ? runnerOpts.onDrillMistakes
       : () => renderTopicTestsView(mount, subject, topic, { runMistakes: true });
-  const answers = Object.create(null);
-  const checkedInPractice = Object.create(null);
-  const revealedSelfCheck = Object.create(null);
+  const answers = Object.assign(Object.create(null), structuredClone(draft?.answers));
+  const checkedInPractice = Object.assign(Object.create(null), draft?.checked);
+  const revealedSelfCheck = Object.assign(Object.create(null), draft?.revealed);
+  const previous = store.state.testAttempts.find(a=>a.testId===testObj.id && a.subjectId===subject.id);
+  const mixed = questions.some(q=>q._originSubjectId && q._originSubjectId!==subject.id);
+  let page = Math.min(draft?.page || 0,questions.length-1);
+  let single = draft?.single ?? (innerWidth <= 640 && questions.length > 1);
   let isFinished = false;
-  const startedAt = Date.now();
+  let startedAt = Date.now() - (draft?.elapsed || 0);
+  let resumed = Boolean(draft);
 
   const hasAnswer = (q) => {
     const ans = answers[q.id];
@@ -418,6 +438,29 @@ export function renderActiveTestRunner(mount, subject, topic, testObj, mode = 'p
     if (typeof ans === 'string') return Boolean(ans.trim());
     return true;
   };
+
+  function persist(qid) {
+    if (isFinished) return;
+    if (qid != null) page = Math.max(0,questions.findIndex(q=>q.id===qid));
+    const answered = questions.filter(hasAnswer).length;
+    saveTestDraft(store,testObj,subject.id,mode,{
+      answers, checked:checkedInPractice, revealed:revealedSelfCheck, single, page, answered,
+      total:questions.length, elapsed:Date.now()-startedAt
+    });
+    const label = mount.querySelector('[data-answered]');
+    if (label) label.textContent = answered+' из '+questions.length;
+  }
+
+  function goTo(index) {
+    page = Math.max(0,Math.min(index,questions.length-1));
+    persist();
+    if (single) {
+      drawFull();
+      mount.scrollIntoView({block:'start'});
+    } else {
+      mount.querySelectorAll('[data-qcard-id]')[page]?.scrollIntoView({block:'center'});
+    }
+  }
 
   const renderNavigatorPillsHtml = () =>
     questions
@@ -430,12 +473,13 @@ export function renderActiveTestRunner(mount, subject, topic, testObj, mode = 'p
         } else if (hasAnswer(q)) {
           cls = 'answered';
         }
-        return `<button type="button" class="q-nav-pill tabular ${cls}" data-jump-q="${escapeHtml(q.id)}">${idx + 1}</button>`;
+        return `<button type="button" class="q-nav-pill tabular ${cls}" ${single && idx===page ? 'aria-current="step"' : ''} data-jump-q="${escapeHtml(q.id)}">${idx + 1}</button>`;
       })
       .join('');
 
   // Точечное обновление ОДНОЙ карточки вопроса без перерисовки всей страницы и без скачка скролла!
   const refreshSingleQuestionCard = (qid) => {
+    persist(qid);
     const qIdx = questions.findIndex((x) => x.id === qid);
     if (qIdx === -1) return;
     const cardEl = mount.querySelector(`[data-qcard-id="${CSS.escape(qid)}"]`);
@@ -457,10 +501,7 @@ export function renderActiveTestRunner(mount, subject, topic, testObj, mode = 'p
     rootEl.querySelectorAll('[data-jump-q]').forEach((btn) => {
       btn.onclick = () => {
         const qid = btn.getAttribute('data-jump-q');
-        const target = mount.querySelector(`[data-qcard-id="${CSS.escape(qid)}"]`);
-        if (target) {
-          target.scrollIntoView({ behavior: 'smooth', block: 'center' });
-        }
+        goTo(questions.findIndex(q=>q.id===qid));
       };
     });
   };
@@ -493,6 +534,7 @@ export function renderActiveTestRunner(mount, subject, topic, testObj, mode = 'p
       inp.addEventListener('input', () => {
         const qid = inp.getAttribute('data-q-text');
         answers[qid] = inp.value;
+        persist(qid);
         const navStrip = mount.querySelector('#test-q-nav');
         if (navStrip) {
           navStrip.innerHTML = renderNavigatorPillsHtml();
@@ -507,6 +549,7 @@ export function renderActiveTestRunner(mount, subject, topic, testObj, mode = 'p
         const lIdx = Number(sel.getAttribute('data-left-idx'));
         if (!Array.isArray(answers[qid])) answers[qid] = [];
         answers[qid][lIdx] = sel.value;
+        persist(qid);
         const navStrip = mount.querySelector('#test-q-nav');
         if (navStrip) {
           navStrip.innerHTML = renderNavigatorPillsHtml();
@@ -519,6 +562,7 @@ export function renderActiveTestRunner(mount, subject, topic, testObj, mode = 'p
       ta.addEventListener('input', () => {
         const qid = ta.getAttribute('data-q-selfdraft');
         answers[qid] = { ...(answers[qid] || {}), draft: ta.value };
+        persist(qid);
       });
     });
 
@@ -591,42 +635,65 @@ export function renderActiveTestRunner(mount, subject, topic, testObj, mode = 'p
     }
 
     mount.innerHTML = `
-      <div class="card" style="margin-bottom:14px; padding:14px 18px;">
-        <div style="display:flex; align-items:center; justify-content:space-between; gap:10px; flex-wrap:wrap;">
-          <div>
-            <span class="micro-tag" style="background:${testObj.isReviewBlitz ? 'var(--ios-green-soft)' : mode === 'exam' ? 'var(--ios-amber-soft)' : 'var(--ios-blue-soft)'}; color:${testObj.isReviewBlitz ? 'var(--ios-green)' : mode === 'exam' ? 'var(--ios-amber)' : 'var(--ios-blue)'}; font-weight:600;">
-              ${testObj.isReviewBlitz ? 'Интервальное повторение · Блиц' : mode === 'exam' ? 'Экзамен (ответы в конце)' : 'Тренировка (мгновенный разбор)'}
-            </span>
-            <h3 style="margin:6px 0 0; font-size:18px;">${escapeHtml(testObj.title)}</h3>
-          </div>
-          <div class="study-actions">
-            <button class="btn btn-soft btn-sm" id="btn-exit-test">${escapeHtml(exitLabel)}</button>
-            ${testObj.isMistakeDrill ? '<button class="btn btn-soft btn-sm" data-clear-mistakes>Очистить отработки</button>' : ''}
-          </div>
+      <div class="card runner-header">
+        <div class="flow-row">
+          <span class="study-muted">${testObj.isReviewBlitz?'Блиц':mode==='exam'?'Экзамен':'Тренировка'} · Ответы <b data-answered>${questions.filter(hasAnswer).length} из ${questions.length}</b></span>
+          <details class="runner-menu"><summary aria-label="Действия с тестом">⋯</summary>
+            <div class="card action-list">
+              <button data-restart>Начать заново</button>
+              ${testObj.isMistakeDrill && !mixed?'<button data-clear-mistakes>Очистить отработки</button>':''}
+            </div>
+          </details>
         </div>
-        ${testObj.isMistakeDrill ? '<p class="study-muted">Два верных ответа подряд в разных попытках уберут вопрос из банка ошибок. При выходе незавершённая попытка не учитывается.</p>' : ''}
-
-        ${
-          questions.length > 1
-            ? `<div style="margin-top:12px; padding-top:10px; border-top:1px solid var(--border-hairline);">
-                <div style="font-size:11.5px; color:var(--text-secondary); font-weight:600; margin-bottom:6px;">Быстрый переход по вопросам:</div>
-                <div class="q-nav-strip" id="test-q-nav">${renderNavigatorPillsHtml()}</div>
-              </div>`
-            : ''
-        }
+        <h3>${escapeHtml(testObj.title)}</h3>
+        <div class="study-actions">
+          ${questions.length>1 ? `<button class="btn btn-soft-blue btn-sm" data-layout>${single?'Все вопросы':'По одному'}</button>`:''}
+          <button class="btn btn-soft btn-sm" id="btn-exit-test">${escapeHtml(exitLabel)}</button>
+        </div>
+        ${resumed ? '<div class="study-muted">Продолжаем с сохранённого места</div>' : ''}
+        ${testObj.isMistakeDrill ? '<p class="study-muted">Два верных ответа в разных попытках уберут вопрос из банка ошибок.</p>' : ''}
+        ${questions.length>1?`<div class="q-nav-strip" id="test-q-nav" aria-label="Перейти к вопросу">${renderNavigatorPillsHtml()}</div>`:''}
       </div>
 
       <div id="questions-list-wrap">
-        ${questions.map((q, idx) => renderQuestionBlock(q, idx)).join('')}
+        ${single ? renderQuestionBlock(questions[page],page) : questions.map((q, idx) => renderQuestionBlock(q, idx)).join('')}
       </div>
 
+      ${single && questions.length>1 ? `<div class="flow-row step-actions">
+        <button class="btn btn-soft" data-step-back ${page?'':'disabled'}>Назад</button>
+        <span class="tabular">${page+1} / ${questions.length}</span>
+        <button class="btn btn-primary" data-step-next ${page+1===questions.length?'disabled':''}>Дальше</button>
+      </div>` : ''}
       <div style="margin-top:18px; display:flex; justify-content:flex-end;">
-        <button class="btn btn-blue" id="btn-finish-test" style="width:100%; padding:14px;">
+        <button class="btn ${single && page+1<questions.length?'btn-soft':'btn-blue'}" id="btn-finish-test" style="width:100%; padding:14px;">
           Завершить тест и подсчитать баллы
         </button>
       </div>
     `;
 
+    mount.querySelector('[data-layout]')?.addEventListener('click',()=>{
+      single=!single;
+      persist();
+      drawFull();
+      if (!single) goTo(page);
+    });
+    mount.querySelector('[data-step-back]')?.addEventListener('click',()=>goTo(page-1));
+    mount.querySelector('[data-step-next]')?.addEventListener('click',()=>goTo(page+1));
+    const current = mount.querySelector('[aria-current=step]');
+    if (current) current.parentElement.scrollLeft = current.offsetLeft - current.parentElement.offsetLeft - 70;
+    mount.querySelector('[data-restart]').onclick = ()=>{
+      mount.querySelector('.runner-menu').open=false;
+      if (!confirm('Начать заново? Ответы в этой попытке будут удалены.')) return;
+      for (const map of [answers,checkedInPractice,revealedSelfCheck]) {
+        for (const key of Object.keys(map)) delete map[key];
+      }
+      dropDrafts(store.state,d=>d.id===id);
+      store.save(true,true);
+      resumed=false;
+      startedAt=Date.now();
+      page=0;
+      drawFull();
+    };
     mount.querySelector('#btn-exit-test')?.addEventListener('click', exitCallback);
     if (testObj.isMistakeDrill) bindClearMistakes(mount, subject, exitCallback);
 
@@ -639,10 +706,16 @@ export function renderActiveTestRunner(mount, subject, topic, testObj, mode = 'p
         (testObj.isMistakeDrill || (q.type === 'self_check' && answers[q.id]?.draft?.trim())));
       if (missing) {
         showToast(missing.type === 'self_check' ? 'Оцените решение по критериям' : 'Ответьте на все вопросы отработки');
-        mount.querySelectorAll('[data-qcard-id]')[questions.indexOf(missing)].scrollIntoView({block:'center'});
+        goTo(questions.indexOf(missing));
+        return;
+      }
+      const skipped = questions.filter(q=>!hasAnswer(q));
+      if (skipped.length && !confirm('Без ответа осталось ' + skipped.length + '. Завершить тест?')) {
+        goTo(questions.indexOf(skipped[0]));
         return;
       }
       isFinished = true;
+      dropDrafts(store.state, d=>d.id===id);
       saveAttemptAndMistakes();
       drawFull();
       mount.scrollIntoView({block:'start'});
@@ -961,8 +1034,7 @@ export function renderActiveTestRunner(mount, subject, topic, testObj, mode = 'p
     let refreshedTopicsCount = 0;
     if (testObj.isReviewBlitz) {
       for (const info of topicPerformance.values()) {
-        if (info.allOk) {
-          store.markTopicReviewed(info.subjId, info.topId, true);
+        if (info.allOk && store.markTopicReviewed(info.subjId, info.topId, true) != null) {
           refreshedTopicsCount++;
         }
       }
@@ -992,7 +1064,7 @@ export function renderActiveTestRunner(mount, subject, topic, testObj, mode = 'p
   function renderResultsScreen() {
     const mins = Math.floor(summary.elapsedSec / 60);
     const secs = summary.elapsedSec % 60;
-    const left = store.state.mistakes.filter(m => m.subjectId === subject.id).length;
+    const left = store.state.mistakes.filter(m => mixed ? questions.some(q=>q._mistakeKey===m.key) : m.subjectId === subject.id).length;
     const correct = summary.perQuestion.filter(x => x.res.isCorrect).length;
 
     const isFipiVariant = testObj.fipiKind === 'full_mock' || testObj.fipiKind === 'block_mock';
@@ -1017,6 +1089,7 @@ export function renderActiveTestRunner(mount, subject, topic, testObj, mode = 'p
         </div>
         <div style="font-size:15px; color:var(--text-secondary);">
           ${summary.pct}% · Полностью верно ${correct} из ${questions.length}
+          ${previous ? `<div>К прошлой попытке · ${summary.pct>previous.pct?'+':''}${summary.pct-previous.pct} п. п.</div>` : ''}
         </div>
         ${
           secondaryScore !== null
@@ -1047,7 +1120,8 @@ export function renderActiveTestRunner(mount, subject, topic, testObj, mode = 'p
 
         <div style="display:flex; gap:10px; justify-content:center; margin-top:18px; flex-wrap:wrap;">
           <button class="btn btn-soft" id="btn-back-tests">${escapeHtml(runnerOpts.backResultsLabel || 'К тестам')}</button>
-          ${left ? `<button class="btn btn-soft-blue" id="repeat-drill">Отработать ошибки</button>
+          ${summary.wrongCount && !testObj.isMistakeDrill ? '<button class="btn btn-primary" id="retry-wrong">Ошибки этой попытки</button>' : ''}
+          ${left && !mixed ? `<button class="btn btn-soft-blue" id="repeat-drill">Все ошибки предмета</button>
             <button class="btn btn-soft btn-sm" data-clear-mistakes>Очистить отработки</button>` : ''}
           ${
             isFipiVariant
@@ -1058,7 +1132,7 @@ export function renderActiveTestRunner(mount, subject, topic, testObj, mode = 'p
           }
           ${
             topic && topic.id === testObj.topicId && !topic.completed && !testObj.isReviewBlitz && !testObj.isMistakeDrill && summary.pct >= 80
-              ? `<button class="btn btn-primary" id="btn-mark-topic-done" style="white-space:normal">Закрыть тему «${escapeHtml(topic.title)}» ✓</button>`
+              ? `<button class="btn btn-primary" id="btn-mark-topic-done" style="white-space:normal">Завершить тему «${escapeHtml(topic.title)}» ✓</button>`
               : ''
           }
         </div>
@@ -1094,6 +1168,15 @@ export function renderActiveTestRunner(mount, subject, topic, testObj, mode = 'p
     `;
 
     mount.querySelector('#btn-back-tests').onclick = exitCallback;
+    mount.querySelector('#retry-wrong')?.addEventListener('click',()=>{
+      const wrong = summary.perQuestion.filter(({res})=>!res.isCorrect).map(({q})=>({
+        ...q, _mistakeKey:(q._originTestId || testObj.id)+'::'+(q._originQuestionId || q.id)
+      }));
+      renderActiveTestRunner(mount,subject,topic,{
+        id:uid('retry'), subjectId:subject.id, isMistakeDrill:true,
+        title:'Ошибки этой попытки', questions:wrong
+      }, 'practice',runnerOpts);
+    });
     mount.querySelector('#repeat-drill')?.addEventListener('click', drillCallback);
     bindClearMistakes(mount, subject, () => {
       mount.querySelector('#repeat-drill')?.remove();
@@ -1130,7 +1213,8 @@ export function renderActiveTestRunner(mount, subject, topic, testObj, mode = 'p
   }
 
   drawFull();
-  mount.scrollIntoView({block:'start'});
+  if (resumed && !single && page) mount.querySelectorAll('[data-qcard-id]')[page]?.scrollIntoView({block:'center'});
+  else mount.scrollIntoView({block:'start'});
 }
 
 function answerComparison(q, given) {
@@ -1155,6 +1239,54 @@ function answerComparison(q, given) {
     <div>Ваш ответ · ${renderRichTextWithMath(answer || 'Пропущено')}</div>
     <div>${q.type === 'self_check' ? 'Критерии' : 'Верный ответ'} · ${renderRichTextWithMath(key)}</div>
   </div>`;
+}
+
+function openManualTest(subject,topic) {
+  openModal((sheet,close)=>{
+    sheet.innerHTML=`<div class="flow-row"><h3>Новый тест</h3>
+      <button class="btn btn-soft btn-sm" data-cancel>Отмена</button></div>
+      <form class="action-list">
+        <label>Название<input class="ege-input" name="title" value="${escapeHtml(topic.title)}" required></label>
+        <div data-questions></div>
+        <button class="btn btn-soft" type="button" data-add>+ Вопрос</button>
+        <button class="btn btn-primary" type="submit">Сохранить тест</button>
+      </form>`;
+    const list=sheet.querySelector('[data-questions]');
+    const add=()=>{
+      const row=document.createElement('fieldset');
+      row.className='manual-question';
+      row.innerHTML=`<label>Вопрос<textarea class="ege-input" rows="2" name="question" required></textarea></label>
+        <label>Варианты ответа, каждый с новой строки<textarea class="ege-input" rows="4" name="variants" required></textarea></label>
+        <label>Номер правильного ответа<input class="ege-input" name="correct" type="number" min="1" value="1" required></label>
+        <label>Объяснение<input class="ege-input" name="explanation"></label>
+        <button class="section-link" type="button">Убрать вопрос</button>`;
+      row.querySelector('button').onclick=()=>row.remove();
+      list.append(row);
+      row.querySelector('textarea').focus();
+    };
+    add();
+    sheet.querySelector('[data-add]').onclick=add;
+    sheet.querySelector('[data-cancel]').onclick=close;
+    sheet.querySelector('form').onsubmit=e=>{
+      e.preventDefault();
+      const title=sheet.querySelector('[name=title]').value.trim();
+      const questions=[];
+      if(!title || !list.children.length) return showToast('Введите название и добавьте вопросы');
+      for(const row of list.children) {
+        const val=key=>row.querySelector('[name='+key+']').value.trim();
+        const options=val('variants').split('\n').map(x=>x.trim()).filter(Boolean);
+        const correctIndex=Number(val('correct'))-1;
+        if(!val('question') || options.length<2 || correctIndex<0 || correctIndex>=options.length) {
+          row.scrollIntoView({block:'center'});
+          return showToast('Укажите вопрос, минимум два варианта и номер верного ответа');
+        }
+        questions.push({id:uid('q'),type:'single',points:1,prompt:val('question'),options,correctIndex,explanation:val('explanation')});
+      }
+      close();
+      store.addCustomTestFromCode({title,subjectId:subject.id,topicId:topic.id,questions});
+      showToast('Тест добавлен в тему');
+    };
+  });
 }
 
 function buildAiTestPrompt(subject, topic) {
@@ -1198,37 +1330,11 @@ function buildAiTestPrompt(subject, topic) {
 [ВСТАВЬ СЮДА ТЕКСТ ЗАДАНИЙ ИЛИ ОСТАВЬ ПУСТЫМ]`;
 }
 
-export function openPromptPreviewModal(promptText, title = 'Промпт для ИИ') {
-  openModal((sheet, close) => {
-    sheet.innerHTML = `
-      <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:12px; gap:8px;">
-        <h3 style="margin:0; font-size:18px;">${escapeHtml(title)}</h3>
-        <div style="display:flex; gap:6px;">
-          <button class="btn btn-soft-blue btn-sm" id="pr-copy-btn">Копировать</button>
-          <button class="btn btn-soft btn-sm" id="pr-close">Закрыть</button>
-        </div>
-      </div>
-      <textarea class="ege-input" id="pr-readonly-area" rows="11" readonly style="font-family:var(--font-mono); font-size:12.5px;">${escapeHtml(promptText)}</textarea>
-    `;
-    sheet.querySelector('#pr-close').onclick = close;
-    sheet.querySelector('#pr-copy-btn').onclick = () => {
-      const ta = sheet.querySelector('#pr-readonly-area');
-      if (navigator.clipboard?.writeText) {
-        navigator.clipboard.writeText(promptText).then(() => showToast('Промпт скопирован'));
-      } else {
-        ta.select();
-        document.execCommand('copy');
-        showToast('Промпт скопирован');
-      }
-    };
-  });
-}
-
 function openPasteCodeTestModal(mount, subject, topic) {
   openModal((sheet, close) => {
     sheet.innerHTML = `
       <div style="display:flex; align-items:center; justify-content:space-between; margin-bottom:12px;">
-        <h3 style="margin:0; font-size:19px;">Вставить код теста</h3>
+        <h3 style="margin:0; font-size:19px;">Импортировать тест</h3>
         <button class="btn btn-soft btn-sm" id="paste-cancel">Отмена</button>
       </div>
       <p style="margin:0 0 12px; font-size:13.5px; color:var(--text-secondary);">

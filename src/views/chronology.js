@@ -1,5 +1,6 @@
 import {escapeHtml} from '../utils/helpers.js';
 import {notebookDialog} from './noteTools.js';
+import {renderFamilyMap,openFamilyPerson} from './familyTree.js';
 import {normalizeChronology,chronologyExample,layoutChronology,editChronology,chronologyDescendants} from '../utils/chronology.js';
 
 const treeButton=(action,label,index=0,title=label)=>
@@ -7,6 +8,21 @@ const treeButton=(action,label,index=0,title=label)=>
 
 export function renderChronology(b,mode,hideNames=false) {
   const write=mode==='write',review=mode==='review';
+  const family=b.kind==='family';
+  const help=family?'Нажмите на имя для правки или на + для добавления родственника.':
+    'Нажмите на запись, чтобы изменить её. Кнопка + продолжает линию или создаёт ещё одну ветвь.';
+  return `<div class="note-block ct-block ${family?'ft-block':''}" data-btype="chronology">
+    <div class="nb-row ct-heading"><strong>${escapeHtml(b.title)}</strong>
+      <button type="button" class="nb-chip" data-tree="fit" hidden>Вместить</button>
+      ${write?treeButton('title','Название')+`<button data-del-block="${escapeHtml(b.id)}" aria-label="Удалить дерево">×</button>`:''}
+      ${review?treeButton('switch',hideNames?'Скрыть даты':'Скрыть имена'):''}
+    </div>
+    ${write?`<small class="ct-help">${help}</small>`:''}
+    ${family?renderFamilyMap(b,mode,hideNames):renderChronologyMap(b,write,review,hideNames)}
+  </div>`;
+}
+
+function renderChronologyMap(b,write,review,hideNames) {
   const {points,children,width}=layoutChronology(b.nodes);
   const pct=x=>(x*100/width)+'%';
   const periods=new Map();
@@ -59,26 +75,23 @@ export function renderChronology(b,mode,hideNames=false) {
       if(right>left) frames.push(`<div class="ct-join" aria-hidden="true" style="grid-row:${y-1};margin-left:${pct(left)};width:${pct(right-left)}"></div>`);
     }
   }
-  return `<div class="note-block ct-block" data-btype="chronology">
-    <div class="nb-row ct-heading"><strong>${escapeHtml(b.title)}</strong>
-      <button type="button" class="nb-chip" data-tree="fit" hidden>Вместить</button>
-      ${write?treeButton('title','Название')+`<button data-del-block="${b.id}" aria-label="Удалить дерево">×</button>`:''}
-      ${review?treeButton('switch',hideNames?'Скрыть даты':'Скрыть имена'):''}
-    </div>
-    ${write?'<small class="ct-help">Нажмите на запись, чтобы изменить её. Кнопка + продолжает линию или создаёт ещё одну ветвь.</small>':''}
-    <div class="ct-scroll"><div class="ct-map" style="--columns:${width}">
+  return `<div class="ct-scroll"><div class="ct-map" style="--columns:${width}">
       ${frames.join('')}${wires.join('')}${labels.join('')}
-    </div></div>
-  </div>`;
+    </div></div>`;
 }
 
 export function watchChronologySize(viewport,fit) {
   const map=viewport.firstElementChild;
   const button=viewport.parentElement.querySelector('[data-tree=fit]');
-  const width=Number(map.style.getPropertyValue('--columns'))*190;
+  const family=map.classList.contains('ft-map');
+  const width=family?map.offsetWidth:Number(map.style.getPropertyValue('--columns'))*190;
   button.hidden=viewport.clientWidth>=width;
   button.textContent=fit?'100%':'Вместить';
   map.style.zoom=fit && viewport.clientWidth?Math.min(1,viewport.clientWidth/width):1;
+  if(family && viewport.clientWidth && !viewport.dataset.positioned) {
+    viewport.dataset.positioned='true';
+    if(!map.querySelector('.note-hit')) viewport.scrollLeft=(viewport.scrollWidth-viewport.clientWidth)/2;
+  }
 }
 
 function treeInput(key,label,value='',hint='',extra='') {
@@ -122,10 +135,11 @@ export function startChronology(insert) {
 export function openChronologyNode(b,action,i,done) {
   if(action==='title') {
     treeForm('Название схемы',treeInput('title','Название',b.title,'','required'),(_,values)=>{
-      b.title=values.title.trim()||'Хронологическое дерево';done();
+      b.title=values.title.trim()||(b.kind==='family'?'Семейное древо':'Хронологическое дерево');done();
     });
     return;
   }
+  if(b.kind==='family') return openFamilyPerson(b,action,i,done);
   const n=b.nodes[i],editing=action==='edit';
   const current=editing?n:{};
   const below=chronologyDescendants(b.nodes,i);

@@ -39,6 +39,7 @@ $utf8NoBom = [System.Text.UTF8Encoding]::new($false)
 # Собираем fallback-бандл dist/app.file-bundle.js для работы при открытии index.html напрямую из проводника Windows
 $moduleOrder = @(
   'src\utils\helpers.js',
+  'src\utils\familyTree.js',
   'src\utils\chronology.js',
   'src\utils\noteBlocks.js',
   'src\utils\aiJsonParser.js',
@@ -48,6 +49,7 @@ $moduleOrder = @(
   'src\utils\fipiBlueprint.js',
   'src\store\idb.js',
   'src\store\seed.js',
+  'src\utils\practice.js',
   'src\store\db.js',
   'src\store\merge.js',
   'src\store\supabase.js',
@@ -57,9 +59,11 @@ $moduleOrder = @(
   'src\views\noteAssistant.js',
   'src\views\noteImage.js',
   'src\views\noteTools.js',
+  'src\views\familyTree.js',
   'src\views\chronology.js',
   'src\views\editor.js',
   'src\views\tests.js',
+  'src\views\review.js',
   'src\views\home.js',
   'src\views\subject.js',
   'src\views\mocks.js',

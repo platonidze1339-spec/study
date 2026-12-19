@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { store } from '../src/store/db.js';
 import { buildPlanPrompt, parseStudyPlan } from '../src/utils/studyPlan.js';
+import { promptWithWishes } from '../src/utils/generate.js';
 
 const subject = store.getSubject('math');
 for (const id of ['history', 'math', 'russian', 'social', 'custom']) {
@@ -45,3 +46,50 @@ assert.equal(subject.topics[0].completed, true);
 assert.equal(subject.activeTopicId, first.id);
 assert.deepEqual(subject.topics.map(t => t.parentId), [undefined, first.id, first.id, undefined]);
 assert.equal(subject.topics[1].module, first.module);
+
+const prompt = buildPlanPrompt(subject, true);
+assert.equal(promptWithWishes(prompt, '   '), prompt);
+assert.ok(promptWithWishes(prompt, '  Без примеров  ').endsWith('Без примеров\n\n' + prompt));
+
+const [,child,otherChild,otherModule] = subject.topics;
+const ids = [first.id,child.id,otherChild.id];
+const future = new Date(Date.now()+86400000).toISOString();
+first.nextReviewAt = future;
+first.reviewStage = 1;
+assert.equal(store.setReviewRequested(subject.id, ids, true), 3);
+assert.equal(saves, 3);
+assert.equal(store.setReviewRequested(subject.id, ids, true), 0);
+const due = () => store.getDueReviewTopics(subject.id);
+assert.deepEqual(due().map(row=>row.topic.id), ids);
+assert.ok(due().every(row=>row.overdueDays===0 && row.nextIntervalDays===null));
+assert.equal(store.markTopicReviewed(subject.id,child.id),null);
+assert.equal(child.completed,false);
+assert.equal(child.nextReviewAt,undefined);
+assert.equal(store.markTopicReviewed(subject.id,first.id),null);
+assert.equal(first.nextReviewAt,future);
+assert.equal(first.reviewStage,1);
+store.setReviewRequested(subject.id,ids,false);
+assert.equal(due().length,0);
+
+first.nextReviewAt = new Date(0).toISOString();
+store.setReviewRequested(subject.id,[first.id],true);
+assert.equal(due().length,1);
+assert.equal(due()[0].nextIntervalDays,21);
+store.setReviewRequested(subject.id,[first.id],false);
+assert.equal(due().length,1); // Scheduled reviews survive removal of manual marks.
+store.setReviewRequested(subject.id,[first.id],true);
+assert.equal(store.markTopicReviewed(subject.id,first.id),21);
+assert.equal(due().length,0);
+
+store.state.testDrafts = [{topicId:first.id},{session:{questions:[{_originTopicId:child.id}]}},{topicId:otherModule.id}];
+store.setReviewRequested(subject.id,ids,true);
+const beforeDelete = saves;
+store.deleteModule(subject.id,first.module);
+assert.equal(saves,beforeDelete+1);
+assert.deepEqual(subject.topics,[otherModule]);
+assert.deepEqual(store.state.testDrafts,[{topicId:otherModule.id}]);
+assert.equal(subject.activeTopicId,otherModule.id);
+assert.equal(due().length,0);
+store.deleteModule(subject.id,otherModule.module);
+assert.equal(subject.activeTopicId,null);
+assert.equal(subject.topics.length,0);

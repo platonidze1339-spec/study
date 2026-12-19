@@ -17,7 +17,6 @@ import {
   bindClearMistakes,
   mistakeBankCard,
   normalizeQuestionList,
-  openPromptPreviewModal,
   parseTestCodeInput,
   renderActiveTestRunner
 } from './tests.js';
@@ -101,14 +100,14 @@ export function renderMocksView(container) {
           <h1 class="large-title">Пробники ЕГЭ</h1>
         </div>
         <div style="display:flex; gap:8px; flex-wrap:wrap;">
-          <button class="btn btn-soft btn-sm" id="btn-show-scale">Шкала 100 б.</button>
+          <button class="btn btn-soft btn-sm" id="btn-show-scale">Шкала</button>
           <button class="btn btn-soft-blue btn-sm" id="btn-header-paste-fipi">
             <span style="width:15px;height:15px;display:inline-flex;">${ICONS.code}</span>
-            <span>+ Вставить код</span>
+            <span>Импорт</span>
           </button>
-          <button class="btn btn-primary btn-sm" id="btn-add-mock">
+          <button class="btn btn-primary btn-sm" id="btn-add-mock" aria-label="Записать балл">
             <span style="width:15px;height:15px;display:inline-flex;">${ICONS.plus}</span>
-            <span>Записать балл</span>
+            <span>Балл</span>
           </button>
         </div>
       </header>
@@ -133,15 +132,15 @@ export function renderMocksView(container) {
       <!-- Mode Sub-Tabs -->
       <div class="segmented-control" style="margin-bottom:16px;">
         <button class="segment-btn ${activeMocksSubTab === 'variants' ? 'active' : ''}" data-mocks-subtab="variants">
-          <span>Варианты ФИПИ</span>
+          <span>Варианты</span>
           <span class="tabular" style="opacity:0.65;">${variantTests.length}</span>
         </button>
         <button class="segment-btn ${activeMocksSubTab === 'drills' ? 'active' : ''}" data-mocks-subtab="drills">
-          <span>По номеру ЕГЭ</span>
+          <span>По номеру</span>
           <span class="tabular" style="opacity:0.65;">${drillTests.length}</span>
         </button>
         <button class="segment-btn ${activeMocksSubTab === 'stats' ? 'active' : ''}" data-mocks-subtab="stats">
-          <span>График 100 б.</span>
+          <span>График</span>
           <span class="tabular" style="opacity:0.65;">${mocks.length}</span>
         </button>
       </div>
@@ -215,17 +214,6 @@ export function renderMocksView(container) {
     renderFipiSingleNumberSection(bodyMount, container, activeSubject, blueprint, bState, drillTests, launchMistakesInMocks);
   } else {
     renderMockStatsSection(bodyMount, container, activeSubject, mocks);
-  }
-}
-
-function copyPromptWithFallback(promptText, toastLabel, modalTitle) {
-  if (navigator.clipboard?.writeText) {
-    navigator.clipboard.writeText(promptText).then(
-      () => showToast(toastLabel),
-      () => openPromptPreviewModal(promptText, modalTitle)
-    );
-  } else {
-    openPromptPreviewModal(promptText, modalTitle);
   }
 }
 
@@ -361,9 +349,6 @@ function renderFipiVariantsSection(
         </div>
 
         <div style="display:flex; gap:8px; flex-wrap:wrap;">
-          <button type="button" class="btn btn-soft btn-sm" id="btn-preview-var-prompt" title="Открыть и посмотреть текст промпта">
-            Текст промпта
-          </button>
           <button type="button" class="btn btn-soft-blue btn-sm" id="btn-copy-var-prompt" ${resolvedTasks.length === 0 ? 'disabled style="opacity:0.45;"' : ''}>
             <span style="width:15px;height:15px;display:inline-flex;">${ICONS.copy}</span>
             <span>Скопировать промпт ФИПИ</span>
@@ -479,7 +464,7 @@ function renderFipiVariantsSection(
     context: subject.name, prompt: makeVariantPrompt(), tasks: resolvedTasks,
     save: data => saveStudyMock(data, subject, isFullBlocks && bState.partScope === 'all' ? 'full_mock' : 'block_mock',
       rootContainer, blueprint.blocks.filter(b=>bState.selectedBlockIds.includes(b.id)))
-  }));
+  }), {paste:mount.querySelector('#btn-paste-var-json')});
   const makeVariantPrompt = () =>
     buildFipiVariantPrompt(subject, {
       selectedBlockIds: bState.selectedBlockIds,
@@ -487,21 +472,6 @@ function renderFipiVariantsSection(
       difficulty: bState.variantDifficulty,
       customWishes: bState.variantWishes
     });
-
-  mount.querySelector('#btn-copy-var-prompt').onclick = () => {
-    if (!resolvedTasks.length) return;
-    copyPromptWithFallback(
-      makeVariantPrompt(),
-      isFullBlocks && bState.partScope === 'all'
-        ? 'Промпт полноценного варианта ФИПИ скопирован!'
-        : 'Промпт пробника по выбранным блокам ФИПИ скопирован!',
-      'Промпт варианта ЕГЭ ФИПИ'
-    );
-  };
-
-  mount.querySelector('#btn-preview-var-prompt').onclick = () => {
-    openPromptPreviewModal(makeVariantPrompt(), 'Промпт варианта ЕГЭ ФИПИ');
-  };
 
   mount.querySelector('#btn-paste-var-json').onclick = () => {
     const kind = isFullBlocks && bState.partScope === 'all' ? 'full_mock' : 'block_mock';
@@ -566,7 +536,7 @@ function renderFipiSingleNumberSection(
           Сгенерировать пачку заданий одного номера ЕГЭ
         </h2>
         <div style="font-size:13px; color:var(--text-secondary);">
-          Выбери конкретный номер КИМ, отфильтруй нужные блоки/подтемы ФИПИ и сгенерируй сразу 10–30 разных заданий для нарешки до автоматизма.
+          Выбери конкретный номер КИМ, отфильтруй нужные блоки/подтемы ФИПИ и сгенерируй сразу 10–30 разных заданий для тренировки.
         </div>
       </div>
 
@@ -704,9 +674,6 @@ function renderFipiSingleNumberSection(
         </div>
 
         <div style="display:flex; gap:8px; flex-wrap:wrap;">
-          <button type="button" class="btn btn-soft btn-sm" id="btn-preview-drill-prompt">
-            Текст промпта
-          </button>
           <button type="button" class="btn btn-soft-blue btn-sm" id="btn-copy-drill-prompt">
             <span style="width:15px;height:15px;display:inline-flex;">${ICONS.copy}</span>
             <span>Промпт на ${bState.drillCount} зад. № ${activeTask.num}</span>
@@ -721,7 +688,7 @@ function renderFipiSingleNumberSection(
 
     <!-- Saved Number Drills -->
     <div class="section-header" style="margin-top:8px;">
-      <h2 class="section-title">Пачки нарешки по номерам (${drillTests.length})</h2>
+      <h2 class="section-title">Тренировки по номерам (${drillTests.length})</h2>
       ${removable.length ? `<button class="btn btn-soft btn-sm" id="clear-number-drills">Очистить пачки (${removable.length})</button>` : ''}
     </div>
 
@@ -837,7 +804,7 @@ function renderFipiSingleNumberSection(
     save: data => saveStudyMock(data,subject,'number_drill',rootContainer,
       getBlocksForTaskNumber(blueprint,activeTask.num).filter(b=>!bState.drillSubBlockIds.length ||
         bState.drillSubBlockIds.includes(b.id)),activeTask.num)
-  }));
+  }), {paste:mount.querySelector('#btn-paste-drill-json')});
   const makeDrillPrompt = () =>
     buildFipiSingleNumberPrompt(subject, {
       taskNumber: activeTask.num,
@@ -846,18 +813,6 @@ function renderFipiSingleNumberSection(
       difficulty: bState.drillDifficulty,
       customWishes: bState.drillWishes
     });
-
-  mount.querySelector('#btn-copy-drill-prompt').onclick = () => {
-    copyPromptWithFallback(
-      makeDrillPrompt(),
-      `Промпт на ${bState.drillCount} заданий № ${activeTask.num} ФИПИ скопирован!`,
-      `Промпт ФИПИ · Задание № ${activeTask.num}`
-    );
-  };
-
-  mount.querySelector('#btn-preview-drill-prompt').onclick = () => {
-    openPromptPreviewModal(makeDrillPrompt(), `Промпт ФИПИ · Задание № ${activeTask.num}`);
-  };
 
   mount.querySelector('#btn-paste-drill-json').onclick = () => {
     openPasteFipiCodeModal(rootContainer, subject, blueprint, bState, 'number_drill');
@@ -877,7 +832,7 @@ function renderFipiTestCard(t, subject) {
       ? { label: 'Полный КИМ ФИПИ', bg: 'var(--ios-indigo-soft)', color: 'var(--ios-indigo)' }
       : kind === 'number_drill'
         ? {
-            label: `Нарешка · ЕГЭ № ${t.targetEgeNumber || t.questions?.[0]?.egeNumber || '?'}`,
+            label: `Тренировка · ЕГЭ № ${t.targetEgeNumber || t.questions?.[0]?.egeNumber || '?'}`,
             bg: 'var(--ios-blue-soft)',
             color: 'var(--ios-blue)'
           }

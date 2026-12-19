@@ -1,10 +1,11 @@
 import {store} from '../store/db.js';
 import {escapeHtml, openModal, showToast} from '../utils/helpers.js';
 import {blockText} from '../utils/noteBlocks.js';
-import {checkStudyResult} from '../utils/generate.js';
+import {checkStudyResult,addModelPicker} from '../utils/generate.js';
 import {requestStudyAI} from '../store/supabase.js';
 import {normalizeQuestionList} from './tests.js';
 import {chronologyPrompt} from '../utils/chronology.js';
+import {familyPrompt} from '../utils/familyTree.js';
 import {renderChronology} from './chronology.js';
 
 const noteActions = {
@@ -13,12 +14,15 @@ const noteActions = {
   example:'Добавить пример', verify:'Найти возможные фактические ошибки и отметить сомнения',
   chain:'Построить причинно-следственную схему', timeline:'Составить ленту времени',
   chronology:'Построить хронологическое дерево', treeScan:'Перенести хронологическое дерево со снимка',
+  family:'Построить семейное древо', familyScan:'Перенести семейное древо со снимка',
   continue:'Продолжить в том же стиле', cards:'Создать карточки', test:'Создать тест',
   ocr:'Распознать текст с изображения', scan:'Распознать таблицу с изображения'
 };
 
 export function noteTaskPrompt(action,subject,topic,source,wishes,count) {
   const format = {
+    family:'Верни объект с массивом blocks и одним блоком. '+familyPrompt,
+    familyScan:'Перенеси видимые связи со снимка. Верни объект с массивом blocks и одним блоком. '+familyPrompt,
     chronology:'Верни объект с массивом blocks, содержащим одно дерево. Формат одного блока: '+chronologyPrompt,
     treeScan:'Перенеси имена, даты, рамки и стрелки с изображения без домыслов. Верни объект с массивом blocks. Формат одного блока: '+chronologyPrompt,
     table:'{"blocks":[{"type":"table","rows":[["Название","Признаки"],["А","Б"]]}]}. Все строки одной длины.',
@@ -45,6 +49,9 @@ export function parseNoteAnswer(raw,action,count) {
     !['h1','h2','p','formula','check','spoiler','chain','timeline','table','columns','chronology'].includes(b.type))))
     throw Error('Проверьте типы блоков в ответе. Используйте формат из промпта.');
   const blocks = list.map(b => store.normalizeImportedBlock(b));
+  if ((['family','familyScan'].includes(action) && (blocks.length!==1 || blocks[0]?.kind!=='family')) ||
+      blocks.some((b,i)=>!b && list[i].kind==='family'))
+    throw Error('Проверьте семейное древо. Нужен один блок chronology с kind «family». Проверьте индексы parents и couples и порядок поколений.');
   if (blocks.some((b,i)=>!b && list[i].type==='chronology')) throw Error('Проверьте дерево. У первой записи parent равен null, у остальных укажите индекс более ранней записи с нуля.');
   if (blocks.some(b => !b || !blockText(b).trim())) throw Error('Проверьте текст и строки таблиц в ответе.');
   return blocks;
@@ -54,8 +61,9 @@ export function openNoteAssistant({subject,topic,source='',image,apply,canReplac
   openModal((sheet,close) => {
     const get = s => sheet.querySelector(s);
     sheet.classList.add('notebook-dialog');
-    const actions = Object.entries(noteActions).filter(([id]) => image ? ['ocr','scan','treeScan'].includes(id) :
-      !['ocr','scan','treeScan'].includes(id) && (!empty || ['note','chronology'].includes(id)));
+    const scans=['ocr','scan','treeScan','familyScan'];
+    const actions = Object.entries(noteActions).filter(([id]) => image ? scans.includes(id) :
+      !scans.includes(id) && (!empty || ['note','chronology','family'].includes(id)));
     sheet.innerHTML = `<div class="study-heading"><h3>Помощник ИИ</h3><button class="btn btn-soft btn-sm" data-cancel>Закрыть</button></div>
       <select class="ege-input" aria-label="Действие ИИ">${actions.map(([id,label]) => `<option value="${id}" ${id==='short' && source ? 'selected':''}>${label}</option>`).join('')}</select>
       <label data-count hidden>Количество от 1 до 30<input class="ege-input" type="number" min="1" max="30" value="5"></label>
@@ -73,9 +81,11 @@ export function openNoteAssistant({subject,topic,source='',image,apply,canReplac
       <div data-save hidden><div class="nb-row"><button class="btn btn-primary btn-sm" data-insert></button>
       <button class="btn btn-soft btn-sm" data-replace>Заменить выделение</button></div></div>`;
     const select = get('select'), status = get('[role=status]'), answer = get('[data-answer]');
+    const picker=addModelPicker(get('[data-generate]').parentElement);
+    let timer;
     const controller = new AbortController();
     const observer = new MutationObserver(() => {
-      if (!sheet.isConnected) {controller.abort(); observer.disconnect();}
+      if (!sheet.isConnected) {clearInterval(timer);controller.abort(); observer.disconnect();}
     });
     observer.observe(sheet.parentNode.parentNode,{childList:true});
     get('[data-cancel]').onclick = close;
@@ -125,17 +135,21 @@ export function openNoteAssistant({subject,topic,source='',image,apply,canReplac
     get('[data-parse]').onclick = preview;
     get('[data-generate]').onclick = async () => {
       reset();
-      const fields = sheet.querySelectorAll('input,textarea,select,button:not([data-cancel])');
+      const fields = [...sheet.querySelectorAll('input,textarea,select,button:not([data-cancel])')].filter(el=>!picker.contains(el));
       try {
         const prompt = promptText();
+        picker.hidden=true;
         fields.forEach(x=>x.disabled=true);
-        status.textContent='Генерирую…';
+        const start=Date.now();
+        const tick=()=>status.textContent='Создаю материал · '+Math.floor((Date.now()-start)/1000)+' с';
+        status.classList.add('waiting-ai');
+        timer=setInterval(tick,1000);tick();
         const raw = await requestStudyAI(prompt,controller.signal,image);
         if (!sheet.isConnected) return;
         answer.value=raw;
         preview();
       } catch(e) {status.textContent=e.message;}
-      finally { fields.forEach(x=>x.disabled=false); }
+      finally { picker.hidden=false;clearInterval(timer);status.classList.remove('waiting-ai');fields.forEach(x=>x.disabled=false); }
     };
     function save(replace) {
       if (!result) return;

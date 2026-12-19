@@ -1,3 +1,4 @@
+import { renderReviewView } from './views/review.js';
 import { store } from './store/db.js';
 import { ICONS, escapeHtml, showToast } from './utils/helpers.js';
 import { renderHomeView } from './views/home.js';
@@ -15,7 +16,7 @@ class FocusStudyApp {
     this.islandRoot = document.getElementById('focus-island-root');
 
     this.route = {
-      tab: 'home', // 'home' | 'subject' | 'mocks' | 'schedule' | 'settings'
+      tab: 'home', // 'home' | 'subject' | 'review' | 'mocks' | 'schedule' | 'settings'
       subjectId: 'russian',
       subTab: 'plan',
       options: {}
@@ -65,11 +66,12 @@ class FocusStudyApp {
     if (sideToggle) sideToggle.checked = store.sideNoteTools;
     const editor = this.root.querySelector('#editor-paste-zone');
     if (editor) editor.classList.toggle('editor-side', store.sideNoteTools && editor.classList.contains('nb-write'));
-    strip.hidden = !store.showSyncStrip && !this.waiting;
-    strip.querySelector('span').hidden = !store.showSyncStrip;
+    const message = (store.dirty || store.saveFailed ? store.localStatus : store.cloudStatus || store.localStatus) || '';
+    const problem = /ошибк|конфликт|приостанов|офлайн|нет сети/i.test(message);
+    strip.hidden = !store.showSyncStrip && !this.waiting && !problem;
+    strip.querySelector('span').hidden = !store.showSyncStrip && !problem;
     this.root.classList.toggle('without-sync-strip', strip.hidden);
-    const message = store.dirty || store.saveFailed ? store.localStatus : store.cloudStatus || store.localStatus;
-    strip.classList.toggle('warning', /ошибк|конфликт|приостанов|офлайн|нет сети/i.test(message));
+    strip.classList.toggle('warning', problem);
     const label = strip.querySelector('span');
     const text = message.length > 65 ? 'Проверьте синхронизацию в настройках' : message;
     if (!label.hidden && label.textContent !== text) label.textContent = text;
@@ -127,7 +129,7 @@ class FocusStudyApp {
     }
   }
 
-  navigate(tab) {
+  navigate(tab, options = {}) {
     if (tab === 'subject') {
       const studying = this.route.tab === 'home' && store.getSubject(store.state.profile.studySubjectId);
       const fallback =
@@ -142,7 +144,7 @@ class FocusStudyApp {
         options: {}
       };
     } else {
-      this.route = { ...this.route, tab, options: {} };
+      this.route = { ...this.route, tab, options };
     }
     this.render();
     window.scrollTo({ top: 0, behavior: 'instant' });
@@ -162,12 +164,16 @@ class FocusStudyApp {
   }
 
   startFocusTimer(minutes = 25, subjectId = null) {
-    if (this.timer.intervalId) clearInterval(this.timer.intervalId);
+    if (this.timer.active) {
+      if (!confirm('Завершить текущую сессию и запустить новую?')) return;
+      this.finishFocusTimer();
+    }
     const sid = subjectId || this.route.subjectId || store.getSubjects()[0]?.id;
 
     this.timer = {
       active: true,
       paused: false,
+      endsAt: Date.now() + minutes * 60000,
       totalSeconds: minutes * 60,
       remainingSeconds: minutes * 60,
       subjectId: sid,
@@ -181,7 +187,7 @@ class FocusStudyApp {
 
   tickTimer() {
     if (!this.timer.active || this.timer.paused) return;
-    this.timer.remainingSeconds -= 1;
+    this.timer.remainingSeconds = Math.ceil((this.timer.endsAt-Date.now())/1000);
     if (this.timer.remainingSeconds <= 0) {
       this.finishFocusTimer(true);
       return;
@@ -190,6 +196,7 @@ class FocusStudyApp {
   }
 
   togglePauseTimer() {
+    if (this.timer.paused) this.timer.endsAt=Date.now()+this.timer.remainingSeconds*1000;
     this.timer.paused = !this.timer.paused;
     this.renderFocusIsland();
   }
@@ -252,7 +259,7 @@ class FocusStudyApp {
     const previousY = window.scrollY;
     const mistakesCount = (store.state.mistakes || []).length;
     const navApi = {
-      navigate: (t) => this.navigate(t),
+      navigate: (t, opts) => this.navigate(t, opts),
       openSubject: (sid, sub, opts) => this.openSubject(sid, sub, opts),
       startFocusTimer: (mins, sid) => this.startFocusTimer(mins, sid)
     };
@@ -264,8 +271,7 @@ class FocusStudyApp {
         <div class="ios-tabbar-inner">
           <button class="tab-item ${this.route.tab === 'home' ? 'active' : ''}" data-nav="home">
             ${ICONS.home}
-            <span>Сегодня</span>
-            <span class="tab-badge tabular" id="mistakes-count" ${mistakesCount ? '' : 'hidden'}>${mistakesCount}</span>
+            <span>Главная</span>
           </button>
           <button class="tab-item ${this.route.tab === 'subject' ? 'active' : ''}" data-nav="subject">
             ${ICONS.book}
@@ -275,13 +281,14 @@ class FocusStudyApp {
             ${ICONS.chart}
             <span>Пробники</span>
           </button>
+          <button class="tab-item ${this.route.tab === 'review' ? 'active' : ''}" data-nav="review">
+            ${ICONS.refresh}
+            <span>Повторение</span>
+            <span class="tab-badge tabular" id="mistakes-count" ${mistakesCount ? '' : 'hidden'}>${mistakesCount}</span>
+          </button>
           <button class="tab-item ${this.route.tab === 'schedule' ? 'active' : ''}" data-nav="schedule">
             ${ICONS.calendar}
             <span>Школа</span>
-          </button>
-          <button class="tab-item ${this.route.tab === 'settings' ? 'active' : ''}" data-nav="settings">
-            ${ICONS.sliders}
-            <span>Настройки</span>
           </button>
         </div>
       </nav>
@@ -292,6 +299,8 @@ class FocusStudyApp {
       renderHomeView(viewMount, navApi);
     } else if (this.route.tab === 'subject') {
       renderSubjectView(viewMount, navApi, this.route);
+    } else if (this.route.tab === 'review') {
+      renderReviewView(viewMount,navApi,this.route.options);
     } else if (this.route.tab === 'mocks') {
       renderMocksView(viewMount, navApi);
     } else if (this.route.tab === 'schedule') {
@@ -301,6 +310,7 @@ class FocusStudyApp {
     }
 
     this.root.querySelectorAll('[data-nav]').forEach((btn) => {
+      if (btn.dataset.nav===this.route.tab) btn.setAttribute('aria-current','page');
       btn.addEventListener('click', () => {
         this.navigate(btn.getAttribute('data-nav'));
       });

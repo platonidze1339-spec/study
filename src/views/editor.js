@@ -1,8 +1,10 @@
 import {noteHistory,noteText,cleanNoteHtml,sectionEnd,moveNoteBlocks,blockText} from '../utils/noteBlocks.js';
 import {openNoteAssistant} from './noteAssistant.js';
+import {openStudyPrompt} from '../utils/generate.js';
 import {editNoteImage} from './noteImage.js';
 import {startChronology,renderChronology,openChronologyNode,watchChronologySize} from './chronology.js';
 import {chronologyPrompt} from '../utils/chronology.js';
+import {startFamilyTree} from './familyTree.js';
 import {notebookModes,notebookTools,notebookSettings,editNotebookSettings,notebookDialog,
   noteTemplates,noteCollection,notebookScratch,renderStudyBlock,updateStudyBlock,createStudyBlock} from './noteTools.js';
 import { store } from '../store/db.js';
@@ -39,16 +41,7 @@ export function renderTopicNotesEditor(mount, subject, topic, nav, noteIndex) {
   let activeCellCoords = null;
   let editingFormulaId = null;
 
-  const copyAiNotePrompt = () => {
-    const promptText = buildAiNotePrompt(subject, topic);
-    if (navigator.clipboard?.writeText) {
-      navigator.clipboard.writeText(promptText).then(() => {
-        showToast('Промпт ИИ для конспекта скопирован');
-      }).catch(() => openPromptReadonlyModal('Промпт ИИ для конспекта', promptText));
-    } else {
-      openPromptReadonlyModal('Промпт ИИ для конспекта', promptText);
-    }
-  };
+  const openNotePrompt = () => openStudyPrompt(buildAiNotePrompt(subject, topic), 'Промпт для конспекта');
 
   const openPasteAiNote = (appendDefault = false) => {
     openPasteAiNoteModal(subject, topic, appendDefault);
@@ -69,7 +62,7 @@ export function renderTopicNotesEditor(mount, subject, topic, nav, noteIndex) {
           <button class="btn btn-soft btn-sm" id="empty-note-search">Поиск в конспектах</button>
           <button class="btn btn-soft-blue btn-sm" id="empty-assistant">✦ Создать с ИИ</button>
           <button class="btn btn-soft-blue btn-sm" id="btn-ai-note-prompt">Промпт для ИИ</button>
-          <button class="btn btn-soft btn-sm" id="btn-ai-note-paste">+ Вставить код конспекта</button>
+          <button class="btn btn-soft btn-sm" id="btn-ai-note-paste">+ Импортировать ответ</button>
         </div>
       </div>
     `;
@@ -82,7 +75,7 @@ export function renderTopicNotesEditor(mount, subject, topic, nav, noteIndex) {
     mount.querySelector('#empty-assistant').onclick = () => openNoteAssistant({subject,topic,empty:true,
       apply:result=>store.saveTopicNoteBlocks(topic.id,result,false)});
     mount.querySelector('#empty-note-search').onclick = () => openNoteSearch(nav);
-    mount.querySelector('#btn-ai-note-prompt').onclick = copyAiNotePrompt;
+    mount.querySelector('#btn-ai-note-prompt').onclick = openNotePrompt;
     mount.querySelector('#btn-ai-note-paste').onclick = () => openPasteAiNote(false);
     return;
   }
@@ -100,6 +93,13 @@ export function renderTopicNotesEditor(mount, subject, topic, nav, noteIndex) {
     }
   });
   let mode='write', settings=notebookSettings(), savedRange=null, dragIndex=-1;
+  let reader=false, fontSize=17, savedBlock;
+  const positionKey='focus.position.'+store.mode+'.'+topic.id;
+  try {
+    fontSize=Math.max(15,Math.min(23,Number(localStorage.getItem('focus.readerSize')) || 17));
+    savedBlock=localStorage.getItem(positionKey);
+  } catch {}
+  const bookmark=()=>blocks.findIndex(b=>b.id===savedBlock);
   let outline=false, reference=null, slash=null;
   const get=s=>mount.querySelector(s);
   const active=()=>blocks.find(b=>b.id===activeBlockId);
@@ -218,9 +218,15 @@ export function renderTopicNotesEditor(mount, subject, topic, nav, noteIndex) {
     const side=writing() && store.sideNoteTools;
     mount.innerHTML=`<div class="nb-header">
       <div class="nb-modes">${Object.entries(notebookModes).map(([k,label])=>`<button data-mode="${k}" aria-pressed="${k===mode}">${label}</button>`).join('')}</div>
-      <div class="nb-row">${writing()?button('copy','Промпт ИИ')+button('paste','+ Код ИИ')+button('scratch','Черновик')+button('source','Источник'):
+      <div class="nb-row">${writing()?button('note-more','Материалы')+button('scratch','Черновик')+button('source','Источник'):
         button('outline','План')+button('collection','Подборка')+button('search','Поиск')}${button('print','PDF')}</div>
+      ${!writing()?`<div class="reader-tools">
+        ${button('reader',reader?'Выйти':'На весь экран')}
+        ${button('smaller','А−','Уменьшить шрифт')}${button('larger','А+','Увеличить шрифт')}
+        ${button('bookmark','Закладка','Сохранить текущий абзац')}
+      </div>`:''}
       </div>
+      ${bookmark()>=0 && !reader?`<button class="section-link note-resume" data-tool="resume">Продолжить с закладки</button>`:''}
       <div class="nb-work${outline?' with-outline':''}${reference?' with-source':''}">
         ${outline?'<aside class="nb-outline"></aside>':''}
         ${reference?'<div class="nb-source"></div>':''}
@@ -232,6 +238,8 @@ export function renderTopicNotesEditor(mount, subject, topic, nav, noteIndex) {
         </div>
       </div>
       <div class="nb-float" hidden>${selectionTools()}</div><div class="nb-menu" hidden></div>`;
+    mount.classList.toggle('reader-active',reader);
+    mount.style.setProperty('--reading-size',fontSize+'px');
     if(draft && writing()) mount.append(draft);
     if(reference && get('.nb-source')) get('.nb-source').replaceWith(ref||reference);
     updateNoteViewport(mount.closest('#view-root'));
@@ -242,8 +250,19 @@ export function renderTopicNotesEditor(mount, subject, topic, nav, noteIndex) {
   }
 
 
+  function revealRelative(wrap,selected) {
+    const node=wrap?.querySelector('[data-position="'+selected+'"]');
+    if(!node) return;
+    node.scrollIntoView({block:'nearest',inline:'center'});
+    node.classList.add('note-hit');
+    setTimeout(()=>node.classList.remove('note-hit'),1200);
+  }
   function decorate() {
     canvas().querySelectorAll('.ct-scroll').forEach(el=>treeSizes.observe(el));
+    canvas().querySelectorAll('.ft-jump').forEach(select=>select.onchange=()=>{
+      if(select.value!=='') revealRelative(select.closest('.ct-block'),select.value);
+      select.value='';
+    });
     if(!writing()) {
       canvas().querySelectorAll('[contenteditable]').forEach(x=>x.contentEditable='false');
       canvas().querySelectorAll('[data-edit-formula]').forEach(x=>x.removeAttribute('data-edit-formula'));
@@ -329,7 +348,7 @@ export function renderTopicNotesEditor(mount, subject, topic, nav, noteIndex) {
       if(!mount.isConnected) return;
       const el=canvas().children[i];
       if(!el)return;
-      const offset=mount.closest('#view-root').querySelector('.ios-topbar').offsetHeight+
+      const offset=(reader?get('.reader-tools').offsetHeight:mount.closest('#view-root').querySelector('.ios-topbar')?.offsetHeight || 0)+
         (get('.editor-side')?0:get('.editor-toolbar').offsetHeight)+12;
       window.scrollBy({top:el.getBoundingClientRect().top-offset,behavior:'instant'});
       el.classList.add('note-hit');setTimeout(()=>el.classList.remove('note-hit'),1700);
@@ -471,6 +490,7 @@ export function renderTopicNotesEditor(mount, subject, topic, nav, noteIndex) {
   function runTool(key) {
     get('.nb-menu').hidden=true;
     if(key==='chronology') return startChronology(insert);
+    if(key==='family') return startFamilyTree(insert);
     if(slash && Object.hasOwn(notebookTools,key)) {
       const field=rangeField(savedRange);
       if(field && field.textContent.startsWith('/')) {
@@ -479,6 +499,39 @@ export function renderTopicNotesEditor(mount, subject, topic, nav, noteIndex) {
     } else slash=null;
     const b=active();
     switch(key) {
+      case 'note-more':return openModal((sheet,close)=>{
+        sheet.innerHTML=`<div class="flow-row"><h3>Материалы конспекта</h3><button class="btn btn-soft btn-sm">Закрыть</button></div>
+          <div class="action-list"><button>Помощник ИИ</button><button>Промпт для ИИ</button><button>Импортировать ответ</button></div>`;
+        const actions=[()=>{},assistant,openNotePrompt,()=>openPasteAiNote(true)];
+        sheet.querySelectorAll('button').forEach((btn,i)=>btn.onclick=()=>{close();actions[i]();});
+      });
+      case 'smaller':case 'larger':
+        fontSize=Math.max(15,Math.min(23,fontSize+(key==='larger'?1:-1)));
+        mount.style.setProperty('--reading-size',fontSize+'px');
+        try { localStorage.setItem('focus.readerSize',fontSize); } catch {}
+        return;
+      case 'reader':{
+        const before=canvas().getBoundingClientRect().top;
+        reader=!reader;
+        mount.classList.toggle('reader-active',reader);
+        get('[data-tool=reader]').textContent=reader?'Выйти':'На весь экран';
+        if (reader) mount.scrollIntoView({block:'start'});
+        else window.scrollBy({top:canvas().getBoundingClientRect().top-before,behavior:'instant'});
+        return;
+      }
+      case 'bookmark':{
+        const el=[...canvas().children].find(x=>!x.hidden && x.getBoundingClientRect().bottom>100);
+        savedBlock=blocks[+el?.dataset.index]?.id;
+        if(!savedBlock)return showToast('Прокрутите до нужного абзаца');
+        try {localStorage.setItem(positionKey,savedBlock);}
+        catch {return showToast('Не удалось сохранить закладку на устройстве');}
+        showToast('Место чтения сохранено на устройстве');
+        if(!reader)redraw();
+        return;
+      }
+      case 'resume':
+        mode='read';reference=null;
+        return jumpToBlock(bookmark());
       case 'outline':
         if(innerWidth<960) return openNoteSearch(nav,subject,topic,jumpToBlock);
         outline=!outline;redraw();return;
@@ -486,7 +539,7 @@ export function renderTopicNotesEditor(mount, subject, topic, nav, noteIndex) {
       case 'collection':return noteCollection(subject,topic,settings,go);
       case 'print':return printNote();
       case 'insert':return showInsert();
-      case 'copy':return copyAiNotePrompt();
+      case 'copy':return openNotePrompt();
       case 'paste':return openPasteAiNote(true);
       case 'assistant':return assistant();
       case 'comment':return addComment();
@@ -567,6 +620,7 @@ export function renderTopicNotesEditor(mount, subject, topic, nav, noteIndex) {
     const target=e.target;
     const modeBtn=target.closest('[data-mode]');
     if(modeBtn){
+      reader=false;
       mode=modeBtn.dataset.mode;revealed.clear();hiddenColumns.clear();editingFormulaId=null;
       if(!writing()) reference=null;
       redraw();return;
@@ -605,12 +659,7 @@ export function renderTopicNotesEditor(mount, subject, topic, nav, noteIndex) {
       }
       if(writing())openChronologyNode(b,action,+tree.dataset.node,selected=>{
         commit();
-        const node=canvas().children[i]?.querySelector('[data-position="'+selected+'"]');
-        if(node) {
-          node.scrollIntoView({block:'nearest',inline:'center'});
-          node.classList.add('note-hit');
-          setTimeout(()=>node.classList.remove('note-hit'),1200);
-        }
+        revealRelative(canvas().children[i],selected);
       });
       return;
     }
@@ -941,6 +990,7 @@ export function renderTopicNotesEditor(mount, subject, topic, nav, noteIndex) {
   observer.observe(document.getElementById('app'),{childList:true,subtree:true});
   document.addEventListener('selectionchange',rememberSelection,{signal:controller.signal});
   document.addEventListener('keydown',e=>{
+    if(reader && e.key==='Escape' && !document.querySelector('#active-modal-sheet')) return runTool('reader');
     if(e.target===document.body && !document.querySelector('#active-modal-sheet'))keydown(e);
   },{signal:controller.signal});
   window.addEventListener('scroll',()=>{
@@ -1226,19 +1276,6 @@ function buildAiNotePrompt(subject, topic) {
 ВАЖНО для валидности JSON: внутри полей "html" используй русские кавычки «...» или одинарные '...' в HTML-атрибутах (например <span class='inline-marker-yellow'>...</span>), не забывай запятые между объектами массива.
 Исходный материал (если пусто — составь эталонный конспект по кодификатору ЕГЭ):
 [ВСТАВЬ СЮДА ТЕКСТ ИЛИ ОСТАВЬ ПУСТЫМ]`;
-}
-
-export function openPromptReadonlyModal(title, text) {
-  openModal((sheet, close) => {
-    sheet.innerHTML = `
-      <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:12px;">
-        <h3 style="margin:0; font-size:18px;">${escapeHtml(title)}</h3>
-        <button class="btn btn-soft btn-sm" id="pr-close">Закрыть</button>
-      </div>
-      <textarea class="ege-input" rows="10" readonly style="font-family:var(--font-mono); font-size:12.5px;">${escapeHtml(text)}</textarea>
-    `;
-    sheet.querySelector('#pr-close').onclick = close;
-  });
 }
 
 function openPasteAiNoteModal(subject, topic, hasExisting) {

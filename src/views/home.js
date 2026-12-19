@@ -1,5 +1,5 @@
 import { openNoteSearch } from './noteSearch.js';
-import { bindClearMistakes } from './tests.js';
+import { reviewCards, weakTopics, draftTest, studyDay, planMinutes, focusWeek } from '../utils/practice.js';
 import { store } from '../store/db.js';
 import {
   ICONS,
@@ -24,437 +24,191 @@ const SUBJECT_PALETTE = [
 
 const SUBJECT_ICONS = ['pen', 'math', 'landmark', 'scale', 'book', 'spark'];
 
+function horizonArt() {
+  return `<svg class="horizon" viewBox="0 0 450 250" aria-hidden="true">
+    <g fill="none" stroke="var(--rings,#dedbff)" opacity=".23">
+      <circle cx="331" cy="122" r="118"/><circle cx="331" cy="122" r="96"/><circle cx="331" cy="122" r="75"/>
+    </g>
+    <circle cx="331" cy="122" r="53" fill="var(--sun,#ffe2b7)"/>
+    <path d="M40 232 210 119 250 137 289 99 356 155 450 72V250H40" fill="var(--peaks,#ab9af3)"/>
+    <path d="m233 151 56-52 45 38-42-21-9 12-10-2z" fill="#fff"/>
+    <path d="M34 242 185 178 215 189 312 144 343 160 450 111V250H34" fill="var(--hills,#7465d7)"/>
+    <path d="M0 250Q105 185 240 203T450 138V250" fill="var(--valley,#413782)"/>
+    <path d="M122 250Q183 228 253 224T322 173Q330 207 227 210T98 250" fill="var(--trail,#b9a2ff)"/>
+    <path d="M289 99V66" stroke="var(--pole,#fff)" stroke-width="2"/><path d="M290 66l27 7-27 8" fill="var(--flag,#ffb797)"/>
+    <path d="M197 52v14m-7-7h14m197 8v10m-5-5h10M250 21v8m-4-4h8" stroke="#fff" opacity=".8" stroke-linecap="round"/>
+  </svg>`;
+}
+
 export function renderHomeView(container, nav) {
-  const state = store.state;
-  const subjects = store.getSubjects();
-  const now = new Date();
-  const isDemo = store.mode === 'demo';
-
-  let countdownHtml = '';
-  if (state.profile.examDate) {
-    const diff = Math.ceil((new Date(state.profile.examDate) - now) / (1000 * 60 * 60 * 24));
-    if (diff > 0) {
-      countdownHtml = `<span class="pill-badge" style="background: rgba(0,0,0,0.05); color: var(--text-secondary);">До ${escapeHtml(state.profile.examLabel || 'экзамена')} · <span class="tabular">${diff} дн.</span></span>`;
-    }
-  }
-
-  const modeBadgeHtml = isDemo
-    ? `<button class="pill-badge" id="btn-mode-pill" style="background:var(--ios-amber-soft); color:var(--ios-amber); cursor:pointer;" title="Переключить в настройках на чистый личный режим">
-        Тестовый режим
-      </button>`
-    : '';
-
-  const resumeSubject = store.getSubject(state.profile.studySubjectId);
-  const resumeTopic = resumeSubject ? store.getActiveTopic(resumeSubject.id) : null;
-
-  // Spaced Repetition & Global Blitz
-  const dueReviews = store.getDueReviewTopics();
-  const globalBlitzAvailable = Boolean(store.buildClosedTopicsBlitzTest(null, 1));
-
-  // School preview
-  const rawDayIdx = getTodayWeekdayIndex(now);
-  const schoolDayIdx = rawDayIdx > 5 ? 0 : rawDayIdx;
-  const dayNames = ['Понедельник', 'Вторник', 'Среда', 'Четверг', 'Пятница', 'Суббота'];
-  const dayLessons = store.getDaySchedule(schoolDayIdx);
-  const nowMin = now.getHours() * 60 + now.getMinutes();
-
-  // Focus, Mistakes & Mocks metrics
-  const focusToday = store.getTodayFocusMinutes();
-  const focusGoal = state.profile.dailyGoalMinutes || 120;
-  const focusPct = Math.min(100, Math.round((focusToday / focusGoal) * 100));
-  const mistakesCount = (state.mistakes || []).length;
-  const allMocks = store.getMockExams();
-  const latestMock = allMocks.length ? allMocks[allMocks.length - 1] : null;
-  const latestMockSubj = latestMock ? store.getSubject(latestMock.subjectId) : null;
-  const totalFipiPacks = subjects.reduce((acc, s) => acc + store.getFipiTestsForSubject(s.id).length, 0);
-
-  container.innerHTML = `
-    <div class="page-container">
-      <header class="large-header" style="display:flex; align-items:flex-end; justify-content:space-between; gap:12px; flex-wrap:wrap;">
-        <div>
-          <div class="eyebrow-date">${escapeHtml(formatRussianDate(now))}</div>
-          <h1 class="large-title">${getGreeting(now)}</h1>
-        </div>
-        <div style="display:flex; align-items:center; gap:7px; flex-wrap:wrap;">
-          ${modeBadgeHtml}
-          ${countdownHtml}
-          <button class="btn btn-soft btn-sm" id="btn-quick-focus" title="Запустить фокус-сессию">
-            <span style="width:16px;height:16px;display:inline-flex;">${ICONS.timer}</span>
-            <span>Фокус</span>
-          </button>
-        </div>
-      </header>
-
-      <div class="study-selector">
-        <label for="today-subject">Сейчас изучаю</label>
-        <select id="today-subject" class="ege-input" ${subjects.length ? '' : 'disabled'}>
-          <option value="" disabled ${resumeSubject ? '' : 'selected'}>Выберите предмет</option>
-          ${subjects.map(s => `<option value="${escapeHtml(s.id)}" ${s === resumeSubject ? 'selected' : ''}>${escapeHtml(s.name)}</option>`).join('')}
-        </select>
-      </div>
-      ${
-        resumeSubject && resumeTopic
-          ? renderResumeCard(resumeSubject, resumeTopic)
-          : renderCleanPersonalWelcomeCard(resumeSubject)
+  const subjects=store.getSubjects();
+  const {profile,mistakes}=store.state;
+  const subject=store.getSubject(profile.studySubjectId) || store.getSubject(profile.lastSubjectId) || subjects[0];
+  const topic=subject && store.getActiveTopic(subject.id);
+  const now=new Date();
+  const days=Math.round((Date.parse(profile.examDate)-Date.parse(studyDay(now)))/86400000);
+  const today=store.getTodayFocusMinutes();
+  const goal=Math.max(1,profile.dailyGoalMinutes || 120);
+  const drafts=(store.state.testDrafts || []).filter(d=>draftTest(store,d));
+  const pending=drafts[0];
+  const cards=reviewCards(store);
+  const due=cards.filter(e=>e.due);
+  const deck=cards.filter(e=>e.subject===subject);
+  const dueCount=deck.filter(e=>e.due).length;
+  const errors=mistakes.filter(m=>m.subjectId===subject?.id).length;
+  const tests=subject?store.getTestsForTopics(subject.id,new Set(subject.topics.map(t=>t.id))):[];
+  const questions=Math.min(5,tests.reduce((n,t)=>n+(t.questions?.length || 0),0));
+  const quick=options=>nav.navigate('review',{subjectId:subject.id,...options});
+  const warmup=[
+    {title:'Блиц',icon:'pen',info:questions?'Вопросов · '+questions:'Создать тест',
+      run:()=>questions?quick({warmup:true}):nav.openSubject(subject.id,'tests')},
+    {title:'Карточки',icon:'layers',info:deck.length?(dueCount?'Повторить · ':'Из всех · ')+Math.min(10,dueCount || deck.length):'Добавить',
+      run:()=>deck.length?quick({quickCards:true}):nav.openSubject(subject.id,'cards')}
+  ];
+  if (errors) warmup.push({title:'Ошибки',icon:'refresh',info:'Разобрать · '+errors,run:()=>quick({drill:true})});
+  const reviews=store.getDueReviewTopics();
+  const weak=weakTopics(store)[0];
+  const weekDay=getTodayWeekdayIndex(now);
+  const lessons=store.getDaySchedule(weekDay>5?0:weekDay);
+  const next=lessons.find(l=>weekDay>5 || parseTimeMinutes(l.end)>=now.getHours()*60+now.getMinutes());
+  const tasks=[];
+  if (due.length) tasks.push({title:'Повторить карточки',minutes:Math.min(20,Math.ceil(due.length/2)),
+    run:()=>nav.navigate('review',{cards:true})});
+  if (mistakes.length) tasks.push({title:'Разобрать ошибки',minutes:Math.min(25,mistakes.length*3),
+    run:()=>nav.navigate('review')});
+  if (reviews.length) tasks.push({title:'Повторить темы',minutes:Math.min(20,reviews.length*5),
+    run:()=>nav.navigate('review')});
+  if (weak) tasks.push({title:weak.topic.title,minutes:20,run:()=>{
+    store.setActiveTopic(weak.subject.id,weak.topic.id,true);
+    nav.openSubject(weak.subject.id,'tests');
+  }});
+  if (questions && !tasks.length) tasks.push({title:'Блиц · '+subject.name,minutes:questions*2,run:warmup[0].run});
+  const focus=mins=>subject?nav.startFocusTimer(mins,subject.id):openAddSubjectModal();
+  const continueStudy=()=>subject?nav.openSubject(subject.id,topic?'notes':'plan'):openAddSubjectModal();
+  const resume=d=>nav.navigate('review',{draft:d.id});
+  const plan=()=>{
+    const steps=tasks.slice();
+    if (pending) steps.unshift({title:pending.title,minutes:Math.max(3,Math.min(35,(pending.total-pending.answered)*2)),run:()=>resume(pending)});
+    if (topic) {
+      steps.push({title:topic.title,minutes:30,run:continueStudy});
+      if (store.getTestsForModule(subject.id,topic.id).length) {
+        steps.push({title:'Тесты модуля · '+subject.name,minutes:20,run:()=>nav.openSubject(subject.id,'tests')});
       }
-
-      ${
-        dueReviews.length > 0 || globalBlitzAvailable
-          ? renderSpacedRepetitionSection(dueReviews, globalBlitzAvailable)
-          : ''
-      }
-
-      <div class="section-header">
-        <h2 class="section-title">Самостоятельное обучение</h2>
-        <div class="study-actions">
-          <button class="section-link" id="find-notes">Поиск в конспектах</button>
-          <button class="section-link" id="btn-add-subject">+ Предмет</button>
-        </div>
-      </div>
-
-      <div class="subjects-grid">
-        ${subjects.map((subj) => renderSubjectCard(subj)).join('')}
-      </div>
-
-      <div class="section-header">
-        <h2 class="section-title">Школа, фокус и пробники</h2>
-        <button class="section-link" id="btn-goto-schedule">Расписание →</button>
-      </div>
-
-      <div class="split-grid">
-        <!-- School Today Widget -->
-        <div class="card" style="padding: 16px 18px;">
-          <div style="display:flex; align-items:center; justify-content:space-between; margin-bottom:12px;">
-            <div style="display:flex; align-items:center; gap:8px;">
-              <span style="width:18px;height:18px;color:var(--ios-blue);display:inline-flex;">${ICONS.calendar}</span>
-              <span style="font-weight:650; font-size:15.5px;">Школа · ${rawDayIdx > 5 ? 'На понедельник' : dayNames[schoolDayIdx]}</span>
-            </div>
-            <span class="micro-tag tabular">${dayLessons.length} ур.</span>
-          </div>
-
-          ${
-            dayLessons.length === 0
-              ? `<div style="padding:14px 0; color:var(--text-secondary); font-size:14px;">
-                  Расписание на этот день пусто.
-                  <button class="section-link" id="btn-empty-sched" style="display:block; margin-top:6px;">Заполнить расписание →</button>
-                </div>`
-              : `<div style="display:flex; flex-direction:column; gap:9px;">
-                  ${dayLessons
-                    .slice(0, 4)
-                    .map((les) => {
-                      const sMin = parseTimeMinutes(les.start);
-                      const eMin = parseTimeMinutes(les.end);
-                      const isLive = rawDayIdx <= 5 && nowMin >= sMin && nowMin <= eMin;
-                      return `
-                        <div style="display:flex; align-items:center; justify-content:space-between; gap:10px; padding:7px 9px; border-radius:11px; background:${isLive ? 'rgba(0,122,255,0.07)' : 'var(--bg-subtle)'};">
-                          <div style="display:flex; align-items:center; gap:10px; min-width:0;">
-                            <span class="tabular" style="font-size:12.5px; font-weight:600; color:${isLive ? 'var(--ios-blue)' : 'var(--text-secondary)'}; width:40px; flex-shrink:0;">${escapeHtml(les.start)}</span>
-                            <div style="min-width:0;">
-                              <div style="font-size:14px; font-weight:600; white-space:nowrap; overflow:hidden; text-overflow:ellipsis;">
-                                ${escapeHtml(les.title)}
-                              </div>
-                              ${
-                                les.hw
-                                  ? `<div style="font-size:12px; color:${les.hwDone ? 'var(--text-tertiary)' : 'var(--text-secondary)'}; text-decoration:${les.hwDone ? 'line-through' : 'none'}; white-space:nowrap; overflow:hidden; text-overflow:ellipsis;">ДЗ: ${escapeHtml(les.hw)}</div>`
-                                  : ''
-                              }
-                            </div>
-                          </div>
-                          <span class="micro-tag" style="background:#fff; flex-shrink:0;">каб. ${escapeHtml(les.room || '—')}</span>
-                        </div>
-                      `;
-                    })
-                    .join('')}
-                </div>`
-          }
-        </div>
-
-        <!-- Focus, Mistakes & Mocks Column -->
-        <div style="display:flex; flex-direction:column; gap:12px;">
-          <div class="card" style="padding: 15px 18px;">
-            <div style="display:flex; align-items:center; justify-content:space-between; margin-bottom:8px;">
-              <span style="font-weight:650; font-size:15px;">Чистый фокус сегодня</span>
-              <span class="tabular" style="font-size:13.5px; font-weight:600; color:var(--ios-blue);">${focusToday} / ${focusGoal} мин</span>
-            </div>
-            <div class="progress-track" style="height:7px; margin-bottom:10px;">
-              <div class="progress-fill" style="width:${focusPct}%; background:var(--ios-blue);"></div>
-            </div>
-            <div style="display:flex; gap:8px;">
-              <button class="btn btn-soft btn-sm" style="flex:1;" data-start-pomo="25">25 мин</button>
-              <button class="btn btn-soft btn-sm" style="flex:1;" data-start-pomo="50">50 мин</button>
-            </div>
-          </div>
-
-          <div class="card card-interactive" id="card-mocks-jump" style="padding: 14px 18px; display:flex; align-items:center; justify-content:space-between; gap:12px;">
-            <div>
-              <div style="font-size:15px; font-weight:650; margin-bottom:2px;">Пробники ФИПИ и нарешка №</div>
-              <div style="font-size:13px; color:var(--text-secondary);">
-                ${
-                  latestMock
-                    ? `${escapeHtml(latestMockSubj?.shortName || 'ЕГЭ')}: <b>${latestMock.secondaryScore}</b> б.${totalFipiPacks > 0 ? ` · В базе ФИПИ: ${totalFipiPacks}` : ' · Варианты по блокам'}`
-                    : totalFipiPacks > 0
-                      ? `Сгенерировано вариантов и пачек ФИПИ: <b>${totalFipiPacks}</b>`
-                      : 'Собери вариант ФИПИ по блокам или пачку одного №'
-                }
-              </div>
-            </div>
-            <span class="pill-badge tabular" style="background:var(--ios-blue-soft); color:var(--ios-blue);">
-              ${latestMock ? `${latestMock.secondaryScore} б.` : 'ФИПИ'}
-            </span>
-          </div>
-
-          <div class="card card-interactive study-actions" id="card-mistakes-vault" style="padding: 14px 18px; justify-content:space-between;">
-            <div>
-              <div style="font-size:15px; font-weight:650; margin-bottom:2px;">Банк ошибок</div>
-              <div style="font-size:13px; color:var(--text-secondary);">
-                ${
-                  mistakesCount > 0
-                    ? `На отработке: <b>${mistakesCount}</b> вопр.`
-                    : 'Все ошибки в тестах закрыты'
-                }
-              </div>
-            </div>
-            <span class="pill-badge tabular" style="background:${mistakesCount > 0 ? 'var(--ios-red-soft)' : 'var(--ios-green-soft)'}; color:${mistakesCount > 0 ? 'var(--ios-red)' : 'var(--ios-green)'};">
-              ${mistakesCount}
-            </span>
-            ${mistakesCount ? '<button class="btn btn-soft btn-sm" data-clear-mistakes>Очистить отработки</button>' : ''}
-          </div>
-        </div>
-      </div>
-    </div>
-  `;
-
-  const picker = container.querySelector('#today-subject');
-  picker.onchange = () => store.selectStudySubject(picker.value);
-  container.querySelector('#find-notes').onclick = () => openNoteSearch(nav);
-  const startToday = minutes => {
-    if (resumeSubject) return nav.startFocusTimer(minutes, resumeSubject.id);
-    if (!subjects.length) return openAddSubjectModal();
-    picker.focus();
-    showToast('Выберите предмет для фокус-сессии');
+    } else steps.push({title:subject?'Составить план · '+subject.name:'Добавить предмет',minutes:10,run:continueStudy});
+    const week=focusWeek(store.state.focusSessions || []);
+    openModal((sheet,close)=>{
+      sheet.innerHTML=`<div class="flow-row"><h3>План на сегодня</h3>
+        <button class="btn btn-soft btn-sm" data-cancel>Закрыть</button></div>
+        <p class="study-muted">Выберите свободное время. План учитывает начатый тест, повторения и результаты по темам.</p>
+        <div class="study-actions">${[15,30,60,90].map(minutes=>`<button class="btn btn-sm" data-length="${minutes}">${minutes} мин</button>`).join('')}</div>
+        <div class="flow-list session-plan"></div>
+        <h4>Фокус за неделю · ${week.reduce((sum,d)=>sum+d.minutes,0)} мин</h4>
+        <div class="week-chart">${week.map(({date,minutes})=>`<div>
+          <b>${minutes}</b><span style="height:${Math.max(3,Math.round(52*minutes/Math.max(1,...week.map(d=>d.minutes))))}px"></span>
+          ${date.toLocaleDateString('ru-RU',{weekday:'short'})}</div>`).join('')}</div>`;
+      const draw=budget=>{
+        const agenda=planMinutes(steps,budget);
+        sheet.querySelectorAll('[data-length]').forEach(btn=>{
+          const active=+btn.dataset.length===budget;
+          btn.setAttribute('aria-pressed',String(active));
+          btn.className='btn btn-sm '+(active?'btn-primary':'btn-soft');
+          btn.onclick=()=>draw(+btn.dataset.length);
+        });
+        sheet.querySelector('.session-plan').innerHTML=agenda.map(({title,minutes},i)=>
+          `<button class="flow-row flow-link" data-action="${i}"><span class="flow-title">${escapeHtml(title)}</span>
+          <b>${minutes} мин</b>${ICONS.chevronRight}</button>`).join('');
+        sheet.querySelectorAll('[data-action]').forEach(btn=>btn.onclick=()=>{close();agenda[btn.dataset.action].run();});
+      };
+      sheet.querySelector('[data-cancel]').onclick=close;
+      draw([90,60,30,15].find(n=>n<=goal-today) || 15);
+    });
   };
-
-  container.querySelector('#btn-mode-pill')?.addEventListener('click', () => {
-    nav.navigate('settings');
-  });
-
-  container.querySelectorAll('[data-open-subject]').forEach((el) => {
-    el.addEventListener('click', () => {
-      const subjectId = el.getAttribute('data-open-subject');
-      const tab = el.getAttribute('data-target-tab') || 'plan';
-      const topicId = el.getAttribute('data-focus-topic');
-      if (topicId) store.setActiveTopic(subjectId, topicId, true);
-      nav.openSubject(subjectId, tab);
-    });
-  });
-
-  container.querySelectorAll('[data-home-reviewed]').forEach((btn) => {
-    btn.addEventListener('click', (e) => {
-      e.stopPropagation();
-      const sid = btn.getAttribute('data-subj');
-      const tid = btn.getAttribute('data-home-reviewed');
-      const nextDays = store.markTopicReviewed(sid, tid);
-      showToast(`Тема освежена! Следующий повтор через ${nextDays || 7} дн.`);
-    });
-  });
-
-  container.querySelector('#btn-global-blitz')?.addEventListener('click', () => {
-    const blitz = store.buildClosedTopicsBlitzTest(null, 7);
-    if (!blitz) {
-      showToast('В закрытых темах пока нет тестов');
-      return;
-    }
-    nav.openSubject(blitz.subjectId, 'tests', { runBlitz: true, globalBlitz: true });
-  });
-
-  container.querySelector('#btn-goto-schedule')?.addEventListener('click', () => {
-    nav.navigate('schedule');
-  });
-  container.querySelector('#btn-empty-sched')?.addEventListener('click', () => {
-    nav.navigate('schedule');
-  });
-
-  container.querySelector('#card-mocks-jump')?.addEventListener('click', () => {
-    nav.navigate('mocks');
-  });
-
-  container.querySelector('#btn-add-subject')?.addEventListener('click', () => {
-    openAddSubjectModal();
-  });
-
-  container.querySelector('#btn-quick-focus')?.addEventListener('click', () => {
-    startToday(25);
-  });
-
-  container.querySelectorAll('[data-start-pomo]').forEach((btn) => {
-    btn.addEventListener('click', () => {
-      const mins = Number(btn.getAttribute('data-start-pomo'));
-      startToday(mins);
-    });
-  });
-
-  bindClearMistakes(container, null);
-  container.querySelector('#card-mistakes-vault')?.addEventListener('click', () => {
-    if (mistakesCount === 0) {
-      showToast('Ошибок пока нет — реши любой тест во вкладке предмета');
-      return;
-    }
-    const firstMistake = state.mistakes[0];
-    nav.openSubject(firstMistake.subjectId, 'tests', { runMistakes: true });
-  });
-}
-
-function renderSpacedRepetitionSection(dueReviews, globalBlitzAvailable) {
-  return `
-    <div class="card" style="margin-top:14px; padding:16px 18px;">
-      <div style="display:flex; align-items:center; justify-content:space-between; gap:10px; flex-wrap:wrap; margin-bottom:${dueReviews.length ? '10px' : '0'};">
-        <div style="display:flex; align-items:center; gap:9px;">
-          <span style="width:18px;height:18px;color:var(--ios-amber);display:inline-flex;">${ICONS.refresh}</span>
-          <div>
-            <div style="font-size:15.5px; font-weight:650;">Чтобы не выветривалось</div>
-            <div style="font-size:12.5px; color:var(--text-secondary);">
-              ${
-                dueReviews.length > 0
-                  ? `Подошёл срок освежить ${dueReviews.length} закрыт${dueReviews.length === 1 ? 'ую тему' : 'ые темы'}`
-                  : 'Все закрытые темы повторены вовремя — можно пробежать сборный блиц'
-              }
+  const mainSubj=pending?store.getSubject(pending.subjectId):subject;
+  const kicker=pending?(pending.mode==='exam'?'Экзамен':'Тренировка'):topic?'Текущая тема':'План подготовки';
+  container.innerHTML=`<div class="page-container dashboard">
+    <header class="flow-row dash-heading">
+      <div><div class="eyebrow-date">${escapeHtml(formatRussianDate(now))}</div>
+        <h1 class="large-title">${getGreeting(now)}</h1></div>
+      <div class="study-actions">
+        ${store.mode==='demo'?'<button data-nav="settings" class="demo-link">Демо</button>':''}
+        <button class="icon-btn" id="find-notes" aria-label="Поиск по материалам">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="10.5" cy="10.5" r="7"/><path d="m16 16 5 5"/></svg>
+        </button>
+        <button class="icon-btn" data-nav="settings" aria-label="Настройки">${ICONS.sliders}</button>
+      </div>
+    </header>
+    <section class="study-hero">
+      ${horizonArt()}
+      <div class="hero-copy">
+        <div class="hero-label">${escapeHtml(mainSubj?.name || 'Фокус')} · ${kicker}</div>
+        <h2>${escapeHtml(pending?.title || topic?.title || (subject?'Составьте план по предмету':'Добавьте первый предмет'))}</h2>
+        ${pending?`<p>Ответов · ${pending.answered} из ${pending.total}</p>`:topic?`<p>${escapeHtml(topic.module)} · ${subject.topics.indexOf(topic)+1} / ${subject.topics.length}</p>`:''}
+        <div class="study-actions"><button class="btn" id="continue">${pending?'Продолжить тест':topic?'Открыть конспект':subject?'Составить план':'Добавить предмет'}${ICONS.chevronRight}</button>
+        ${topic && !pending?'<button class="hero-tests" id="hero-tests">Тесты</button>':''}</div>
+      </div>
+    </section>
+    ${drafts.length>1?`<details class="other-drafts card"><summary>Ещё незавершённых попыток · ${drafts.length-1}</summary>
+      ${drafts.slice(1).map((d,i)=>`<button class="flow-row flow-link" data-draft="${i+1}"><span>${escapeHtml(d.title)} · ${d.mode==='exam'?'Экзамен':'Тренировка'}</span><b>${d.answered}/${d.total}</b></button>`).join('')}</details>`:''}
+    <div class="dashboard-grid">
+      <section>
+        <div class="section-header"><h2 class="section-title">Разминка</h2>
+          <button class="section-link" id="day-plan">Распределить время</button>
+        </div>
+        <div class="card warmup">
+          ${subject?`<select id="today-subject" class="ege-input" aria-label="Предмет для разминки и таймера">
+            ${subjects.map(s=>`<option value="${escapeHtml(s.id)}" ${subject===s?'selected':''}>${escapeHtml(s.name)}</option>`).join('')}
+          </select>`:''}
+          ${topic?`<div class="warmup-grid">${warmup.map((task,i)=>`
+            <button data-quick="${i}">${ICONS[task.icon]}<strong>${task.title}</strong><small>${task.info}</small></button>`).join('')}</div>`:
+            `<button class="flow-link flow-row" id="start-plan"><span class="tile-icon">${ICONS.book}</span>
+              <span class="flow-title">${subject?'Составить план':'Добавить предмет'}<small>Добавьте первую тему для тренировки</small></span>${ICONS.chevronRight}</button>`}
+          <div class="focus-box">
+            <div class="flow-row">
+              <div><strong>Фокус</strong><span class="tabular">${today} / ${goal} мин</span></div>
+              ${subject?`<button class="btn btn-soft-blue btn-sm" data-min="25" title="Запустить таймер на 25 минут">${ICONS.timer}25 мин</button>
+              <button class="btn btn-soft btn-sm" data-min="50" title="Запустить таймер на 50 минут">50 мин</button>`:''}
             </div>
+            <div class="progress-track"><div class="progress-fill" style="width:${Math.min(100,today/goal*100)}%"></div></div>
           </div>
         </div>
-
-        ${
-          globalBlitzAvailable
-            ? `<button class="btn btn-soft-blue btn-sm" id="btn-global-blitz">
-                <span>Сборный блиц →</span>
-              </button>`
-            : ''
-        }
-      </div>
-
-      ${
-        dueReviews.length > 0
-          ? `<div style="display:flex; flex-direction:column; gap:8px;">
-              ${dueReviews
-                .slice(0, 3)
-                .map(
-                  ({ subject, topic, nextIntervalDays }) => `
-                <div style="display:flex; align-items:center; justify-content:space-between; gap:10px; padding:9px 12px; border-radius:12px; background:var(--bg-subtle); flex-wrap:wrap;">
-                  <div style="min-width:0; flex:1;">
-                    <span style="font-size:11.5px; font-weight:650; color:${subject.color};">${escapeHtml(subject.shortName || subject.name)}</span>
-                    <div style="font-size:14px; font-weight:600; white-space:nowrap; overflow:hidden; text-overflow:ellipsis;">${escapeHtml(topic.title)}</div>
-                  </div>
-                  <div style="display:flex; gap:6px; flex-shrink:0;">
-                    <button class="btn btn-soft btn-sm" style="background:#fff; padding:5px 10px;"
-                      data-open-subject="${subject.id}" data-focus-topic="${topic.id}" data-target-tab="notes">
-                      Конспект
-                    </button>
-                    <button class="btn btn-sm" style="background:var(--ios-amber-soft); color:var(--ios-amber); padding:5px 10px;"
-                      data-subj="${subject.id}" data-home-reviewed="${topic.id}">
-                      Освежил (+${nextIntervalDays}д)
-                    </button>
-                  </div>
-                </div>
-              `
-                )
-                .join('')}
-            </div>`
-          : ''
-      }
+      </section>
+      <section>
+        <div class="section-header"><h2 class="section-title">Мои предметы</h2>
+          <button class="section-link" id="btn-add-subject">+ Предмет</button></div>
+        <div class="flow-list card">
+          ${subjects.map((s,i)=>{
+            const done=s.topics.filter(t=>t.completed).length;
+            const total=s.topics.length;
+            return `<button class="flow-link flow-row" data-subject="${i}">
+              <span class="tile-icon" style="color:${s.color};background:${s.softBg}">${ICONS[s.icon] || ICONS.book}</span>
+              <span class="flow-title">${escapeHtml(s.name)}
+                ${total?`<span class="progress-track"><span class="progress-fill" style="width:${done/total*100}%;background:${s.color}"></span></span>`:'<small>Составить план</small>'}
+              </span><span class="study-muted tabular">${total?done+' / '+total:''}</span>${ICONS.chevronRight}</button>`;
+          }).join('') || '<p class="study-muted">Начните с кнопки «+ Предмет»</p>'}
+        </div>
+      </section>
     </div>
-  `;
-}
-
-function renderCleanPersonalWelcomeCard(subject) {
-  return `
-    <section class="resume-hero">
-      <h2 class="resume-topic-title">${subject ? escapeHtml(subject.name) : 'С чего начнём?'}</h2>
-      <p class="resume-meta">${subject
-        ? 'Добавьте первую тему в план, чтобы начать занятие.'
-        : 'Выберите предмет выше. Можно заглядывать в другие конспекты и возвращаться к своему занятию.'}</p>
-      ${subject ? `<div class="resume-actions">
-        <button class="btn btn-primary btn-sm" data-open-subject="${subject.id}" data-target-tab="plan">Открыть план</button>
-      </div>` : ''}
-    </section>
-  `;
-}
-
-function renderResumeCard(subject, topic) {
-  const hasNote = Boolean(store.getTopicNote(topic.id));
-  const testsCount = store.getTestsForModule(subject.id, topic.id).length;
-  const topicIndex = subject.topics.findIndex((t) => t.id === topic.id) + 1;
-
-  return `
-    <section class="resume-hero">
-      <div class="resume-top">
-        <span class="pill-badge" style="background:${subject.softBg}; color:${subject.color};">
-          <span style="width:14px;height:14px;display:inline-flex;">${ICONS[subject.icon] || ICONS.book}</span>
-          <span>${escapeHtml(subject.name)} · Шаг ${topicIndex} из ${subject.topics.length}</span>
-        </span>
-        <span style="font-size:12.5px; color:var(--text-secondary); font-weight:500;">Текущая тема в плане</span>
-      </div>
-
-      <div>
-        <h2 class="resume-topic-title">${escapeHtml(topic.title)}</h2>
-        <p class="resume-meta">${escapeHtml(topic.module)} · ${hasNote ? 'Конспект начат' : 'Конспект чист'} · Тестов в модуле: ${testsCount}</p>
-      </div>
-
-      <div class="resume-actions">
-        <button class="btn btn-primary btn-sm" data-open-subject="${subject.id}" data-target-tab="notes">
-          <span>Конспект темы</span>
-        </button>
-        <button class="btn btn-soft-blue btn-sm" data-open-subject="${subject.id}" data-target-tab="tests">
-          <span>Тесты (${testsCount})</span>
-        </button>
-        <button class="btn btn-soft btn-sm" data-open-subject="${subject.id}" data-target-tab="plan">
-          <span>План</span>
-        </button>
-      </div>
-    </section>
-  `;
-}
-
-function renderSubjectCard(subj) {
-  const total = subj.topics.length;
-  const done = subj.topics.filter((t) => t.completed).length;
-  const pct = total > 0 ? Math.round((done / total) * 100) : 0;
-  const activeTopic = store.getActiveTopic(subj.id);
-  const dueCnt = store.getDueReviewTopics(subj.id).length;
-
-  return `
-    <article class="card card-interactive subject-card" data-open-subject="${subj.id}" data-target-tab="plan">
-      <div>
-        <div class="subject-card-head">
-          <div class="subject-icon" style="background:${subj.softBg}; color:${subj.color};">
-            ${ICONS[subj.icon] || ICONS.book}
-          </div>
-          <div style="display:flex; gap:5px; align-items:center;">
-            ${dueCnt > 0 ? `<span class="micro-tag" style="background:var(--ios-amber-soft); color:var(--ios-amber);">Повтор: ${dueCnt}</span>` : ''}
-            <span class="micro-tag tabular">${done}/${total} тем</span>
-          </div>
-        </div>
-        <div style="margin-top:12px;">
-          <h3 class="subject-name">${escapeHtml(subj.name)}</h3>
-          <div class="subject-current-topic">
-            ${
-              activeTopic
-                ? `<span style="color:${subj.color}; font-weight:600;">Сейчас:</span> ${escapeHtml(activeTopic.title)}`
-                : 'Нажмите, чтобы составить план тем'
-            }
-          </div>
-        </div>
-      </div>
-
-      <div class="progress-row">
-        <div class="progress-labels tabular">
-          <span>Пройдено ${pct}%</span>
-          <span>Цель ${subj.targetScore}+</span>
-        </div>
-        <div class="progress-track">
-          <div class="progress-fill" style="width:${pct}%; background:${subj.color};"></div>
-        </div>
-      </div>
-    </article>
-  `;
+    <div class="card flow-list school-summary">
+      ${days>=0?`<button class="flow-link flow-row" data-nav="settings"><span class="tile-icon">${ICONS.chart}</span>
+        <span class="flow-title">До ${escapeHtml(profile.examLabel || 'экзамена')} · ${days} дн.</span>${ICONS.chevronRight}</button>`:''}
+      <button class="flow-link flow-row" data-nav="schedule"><span class="tile-icon">${ICONS.calendar}</span>
+        <span class="flow-title">Школа${weekDay>5?' · Понедельник':''}
+          <small>${next?escapeHtml(next.start+' · '+next.title):lessons.length?'Уроки на сегодня закончились':'Заполнить расписание'}</small>
+        </span>${ICONS.chevronRight}</button>
+    </div>
+  </div>`;
+  const get=sel=>container.querySelector(sel);
+  get('#day-plan').onclick=plan;
+  get('#continue').onclick=pending?()=>resume(pending):continueStudy;
+  get('#hero-tests')?.addEventListener('click',()=>nav.openSubject(subject.id,'tests'));
+  get('#today-subject')?.addEventListener('change',e=>store.selectStudySubject(e.target.value));
+  get('#start-plan')?.addEventListener('click',continueStudy);
+  get('#find-notes').onclick=()=>openNoteSearch(nav);
+  get('#btn-add-subject').onclick=openAddSubjectModal;
+  container.querySelectorAll('[data-draft]').forEach(btn=>btn.onclick=()=>resume(drafts[btn.dataset.draft]));
+  container.querySelectorAll('[data-min]').forEach(btn=>btn.onclick=()=>focus(+btn.dataset.min));
+  container.querySelectorAll('[data-quick]').forEach(btn=>btn.onclick=warmup[btn.dataset.quick].run);
+  container.querySelectorAll('[data-subject]').forEach(btn=>btn.onclick=()=>nav.openSubject(subjects[btn.dataset.subject].id,'plan'));
 }
 
 export function openAddSubjectModal() {
@@ -463,6 +217,7 @@ export function openAddSubjectModal() {
 
   openModal((sheet, close) => {
     const draw = () => {
+      const fields = [...sheet.querySelectorAll('input')].map(input=>[input.id,input.value]);
       sheet.innerHTML = `
         <div style="display:flex; align-items:center; justify-content:space-between; margin-bottom:16px;">
           <h3 style="margin:0; font-size:20px; font-weight:700;">Новый предмет</h3>
@@ -514,6 +269,7 @@ export function openAddSubjectModal() {
         <button class="btn btn-primary" id="modal-create-subj" style="width:100%; margin-top:8px;">Добавить предмет</button>
       `;
 
+      for (const [id,value] of fields) sheet.querySelector('#'+id).value=value;
       sheet.querySelector('#modal-cancel').onclick = close;
       sheet.querySelectorAll('[data-pick-color]').forEach((b) => {
         b.onclick = () => {

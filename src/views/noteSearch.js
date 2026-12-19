@@ -18,14 +18,23 @@ function indexNotes(subjects, outline) {
     for (const topic of subject.topics) {
       if (outline && outline.id !== topic.id) continue;
       const note = store.getTopicNote(topic.id);
+      if (!outline) {
+        const label=subject.name+' · '+topic.title;
+        rows.push({subject,topic,path:subject.name+' · '+topic.module,text:topic.title,index:0,tab:note?'notes':'plan',cover:true});
+        for (const test of store.getTestsForTopic(subject.id,topic.id)) {
+          rows.push({subject,topic,path:label+' · Тест',text:test.title || 'Тест',tab:'tests'});
+        }
+        for(const [cardIndex,card] of store.getFlashcards(topic.id).entries()) {
+          rows.push({subject,topic,path:label+' · Карточка',text:card.front+' — '+card.back,tab:'cards',cardIndex});
+        }
+      }
       if (!note) continue;
       const path = [subject.shortName || subject.name, topic.title].join(' · ');
-      if (!outline) rows.push({subject, topic, path:subject.name, text:topic.title, index:0, cover:true});
       note.blocks.forEach((b,index) => {
         if (outline && !['h1','h2'].includes(b.type)) return;
         const cells = b.rows?.flat().map(c => plain(c?.html ?? c)).join(' ');
         const comments = outline ? '' : b.comments?.map(c => c.text).join(' ');
-        const tree = b.nodes?.map(n => [n.name,n.dates,n.period].join(' ')).join(' ');
+        const tree = b.nodes?.map(n => [n.name,n.dates,n.period,n.note].join(' ')).join(' ');
         const text = [b.label, b.title, plain(b.html), b.latex, b.caption, cells, comments, tree]
           .filter(Boolean).join(' ').replace(/\s+/g, ' ').trim();
         if (!text || (!outline && index === 0 && text === topic.title)) return;
@@ -50,9 +59,9 @@ export function openNoteSearch(nav, scope = null, outline = null, jump = null) {
   const rows = indexNotes(outline ? [scope] : subjects, outline);
   openModal((sheet, close) => {
     sheet.innerHTML = `
-      <div class="study-heading"><h3>${outline ? 'План конспекта' : 'Поиск в конспектах'}</h3>
+      <div class="study-heading"><h3>${outline ? 'План конспекта' : 'Поиск по материалам'}</h3>
         <button class="btn btn-soft btn-sm" id="search-close">Готово</button></div>
-      <input class="ege-input" id="note-query" type="search" aria-label="Поиск" placeholder="${outline ? 'Найти заголовок' : 'Тема, заголовок или текст'}">
+      <input class="ege-input" id="note-query" type="search" aria-label="Поиск" placeholder="${outline ? 'Найти заголовок' : 'Темы, конспекты, тесты, карточки'}">
       ${outline ? '' : `<select id="search-subject" class="ege-input" aria-label="Где искать">
         <option value="">Все предметы</option>
         ${subjects.map(s => `<option value="${escapeHtml(s.id)}" ${scope === s ? 'selected' : ''}>${escapeHtml(s.name)}</option>`).join('')}
@@ -68,7 +77,7 @@ export function openNoteSearch(nav, scope = null, outline = null, jump = null) {
       const hits = rows.filter(r => (!filter?.value || filter.value === r.subject.id) &&
         (term ? r.key.includes(term) : outline || r.cover));
       info.textContent = hits.length ? `Найдено · ${hits.length}` : term ? 'Совпадений нет'
-        : outline ? 'Добавьте заголовок кнопкой «Раздел» на панели.' : 'Здесь пока нет конспектов.';
+        : outline ? 'Добавьте заголовок кнопкой «Раздел» на панели.' : 'Здесь пока нет материалов.';
       list.replaceChildren();
       let offset = 0;
       const more = () => {
@@ -82,7 +91,7 @@ export function openNoteSearch(nav, scope = null, outline = null, jump = null) {
             close();
             if (jump) return jump(row.index);
             store.setActiveTopic(row.subject.id, row.topic.id, true);
-            nav.openSubject(row.subject.id, 'notes', {noteIndex:row.index});
+            nav.openSubject(row.subject.id, row.tab || 'notes', {noteIndex:row.index,cardIndex:row.cardIndex});
           };
           list.append(btn);
         }
