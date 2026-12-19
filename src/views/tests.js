@@ -1,4 +1,4 @@
-import { addStudyButton, showStudyProgress } from '../utils/generate.js';
+import { addStudyButton } from '../utils/generate.js';
 import { store } from '../store/db.js';
 import {
   ICONS,
@@ -332,11 +332,6 @@ export function renderTopicTestsView(mount, subject, topic, options = {}) {
   addStudyButton(mount.querySelector('#btn-copy-ai-prompt'), 'Создать тест', () => ({
     context: topic.title,
     prompt: buildAiTestPrompt(subject,topic).split('Вот исходный материал')[0],
-    start(job,controller) {
-      const test = {...job.result,subjectId:subject.id,topicId:topic.id};
-      delete test.fipiKind;
-      renderActiveTestRunner(mount,subject,topic,test,'practice',{job,controller});
-    },
     save(data) {
       data.subjectId = subject.id;
       data.topicId = topic.id;
@@ -398,7 +393,6 @@ export function renderTopicTestsView(mount, subject, topic, options = {}) {
 }
 
 export function renderActiveTestRunner(mount, subject, topic, testObj, mode = 'practice', runnerOpts = {}) {
-  const {job,controller} = runnerOpts;
   const questions = normalizeQuestionList(testObj.questions || [], testObj);
   const exitCallback =
     typeof runnerOpts.onExit === 'function'
@@ -613,7 +607,7 @@ export function renderActiveTestRunner(mount, subject, topic, testObj, mode = 'p
         ${testObj.isMistakeDrill ? '<p class="study-muted">Два верных ответа подряд в разных попытках уберут вопрос из банка ошибок. При выходе незавершённая попытка не учитывается.</p>' : ''}
 
         ${
-          questions.length > 1 || job
+          questions.length > 1
             ? `<div style="margin-top:12px; padding-top:10px; border-top:1px solid var(--border-hairline);">
                 <div style="font-size:11.5px; color:var(--text-secondary); font-weight:600; margin-bottom:6px;">Быстрый переход по вопросам:</div>
                 <div class="q-nav-strip" id="test-q-nav">${renderNavigatorPillsHtml()}</div>
@@ -622,7 +616,6 @@ export function renderActiveTestRunner(mount, subject, topic, testObj, mode = 'p
         }
       </div>
 
-      ${job ? '<div class="card" data-generation role="status"></div>' : ''}
       <div id="questions-list-wrap">
         ${questions.map((q, idx) => renderQuestionBlock(q, idx)).join('')}
       </div>
@@ -641,7 +634,7 @@ export function renderActiveTestRunner(mount, subject, topic, testObj, mode = 'p
     bindEventsWithin(mount);
 
     mount.querySelector('#btn-finish-test').onclick = () => {
-      if (isFinished || (job && !job.done)) return;
+      if (isFinished) return;
       const missing = questions.find(q => !hasAnswer(q) &&
         (testObj.isMistakeDrill || (q.type === 'self_check' && answers[q.id]?.draft?.trim())));
       if (missing) {
@@ -844,7 +837,7 @@ export function renderActiveTestRunner(mount, subject, topic, testObj, mode = 'p
               Вопрос № ${qNum}
             </span>
             <span class="tabular" style="font-size:12.5px; font-weight:600; color:var(--text-secondary);">
-              из ${job?.count ?? questions.length}
+              из ${questions.length}
             </span>
             ${q.egeNumber ? `<span class="micro-tag current-tag">ЕГЭ № ${escapeHtml(q.egeNumber)}</span>` : ''}
             ${
@@ -1137,52 +1130,6 @@ export function renderActiveTestRunner(mount, subject, topic, testObj, mode = 'p
   }
 
   drawFull();
-  if (job) {
-    const list = mount.querySelector('#questions-list-wrap');
-    const status = mount.querySelector('[data-generation]');
-    const finish = mount.querySelector('#btn-finish-test');
-    const nav = mount.querySelector('#test-q-nav');
-    const observer = new MutationObserver(() => {
-      if (!list.isConnected) {
-        controller.abort();
-        observer.disconnect();
-      }
-    });
-    observer.observe(document.body,{childList:true,subtree:true});
-    job.update = () => {
-      if (!list.isConnected) return;
-      const incoming = normalizeQuestionList(job.items,testObj).slice(questions.length);
-      for (const q of incoming) {
-        const index = questions.push(q)-1;
-        list.insertAdjacentHTML('beforeend',renderQuestionBlock(q,index));
-        bindEventsWithin(list.lastElementChild);
-      }
-      if (incoming.length) {
-        nav.innerHTML = renderNavigatorPillsHtml();
-        bindNavJumps(nav);
-      }
-      showStudyProgress(status,job);
-      if (!job.done) status.append(' При выходе генерация остановится, тест не сохранится.');
-      finish.disabled = !job.done;
-      finish.textContent = job.done ? 'Завершить тест и подсчитать баллы' :
-        'Готово '+questions.length+' из '+job.count+(job.error ? ' · Генерация приостановлена' : ' · Генерирую…');
-      if (job.error) {
-        const retry = document.createElement('button');
-        retry.className = 'btn btn-primary btn-sm';
-        retry.textContent = 'Повторить генерацию оставшихся вопросов';
-        retry.onclick = job.run;
-        status.append(document.createElement('br'),retry);
-      }
-      if (job.done) {
-        observer.disconnect();
-        try {
-          store.addCustomTestFromCode({...testObj,questions},true);
-          status.textContent = 'Все вопросы готовы · Тест сохранён';
-        } catch (err) { status.textContent = 'Не удалось сохранить тест. '+err.message; }
-      }
-    };
-    job.update();
-  }
   mount.scrollIntoView({block:'start'});
 }
 

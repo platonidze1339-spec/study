@@ -981,8 +981,7 @@ export function buildFipiVariantPrompt(subject, options = {}) {
     .map((b) => `- ${b.code}: «${b.title}» (${b.subtitle})`)
     .join('\n');
 
-  const requestedTasks = options.batchTasks || targetTasks;
-  const tasksSpecLines = requestedTasks
+  const tasksSpecLines = targetTasks
     .map(
       (t) =>
         `  • ЕГЭ № ${t.num} [type: "${t.type}", points: ${t.points}] — ${t.title}${t.fipiNote ? `. Требование ФИПИ: ${t.fipiNote}` : ''}`
@@ -1011,7 +1010,7 @@ export function buildFipiVariantPrompt(subject, options = {}) {
     isFullExam ? 'Полный КИМ' : 'По блокам',
     ...(partScope === 'part1' ? ['Часть 1'] : partScope === 'part2' ? ['Часть 2'] : [])
   ])},
-  "questions": [ ... строго ${requestedTasks.length} заданий по списку спецификации ниже ... ]
+  "questions": [ ... строго ${targetTasks.length} заданий по списку спецификации ниже ... ]
 }`;
 
   return `Ты — ведущий разработчик КИМ ЕГЭ и эксперт комиссии ФИПИ по предмету «${blueprint.examName}».
@@ -1026,7 +1025,7 @@ export function buildFipiVariantPrompt(subject, options = {}) {
 • Охват блоков ФИПИ: ${isFullBlocks ? 'ВСЕ блоки кодификатора ФИПИ (полный экзамен)' : 'Только выбранные блоки (см. ниже)'}
 ${blocksSummary}
 • Уровень сложности: ${DIFFICULTY_LABELS[difficulty] || DIFFICULTY_LABELS.standard}
-• Количество заданий: строго ${requestedTasks.length} (сумма первичных баллов: ${requestedTasks.reduce((s,t)=>s+t.points,0)})
+• Количество заданий: строго ${targetTasks.length} (сумма первичных баллов: ${expectedPrimary})
 ${customWishes ? `• Дополнительный фокус / пожелание ученика: ${customWishes}\n` : ''}
 СПЕЦИФИКАЦИЯ НОМЕРОВ КИМ ДЛЯ ГЕНЕРАЦИИ (создай по одному аутентичному заданию каждого указанного номера в этом порядке и обязательно проставляй поле "egeNumber"):
 ${tasksSpecLines}
@@ -1056,8 +1055,7 @@ export function buildFipiSingleNumberPrompt(subject, options = {}) {
       fipiNote: 'Строго по актуальной спецификации ФИПИ.'
     };
 
-  const totalCount = Math.max(2, Math.min(50, Number(options.count) || 10));
-  const count = options.batchSize || totalCount;
+  const count = Math.max(2, Math.min(50, Number(options.count) || 10));
   const difficulty = options.difficulty || 'standard';
   const customWishes = String(options.customWishes || '').trim();
 
@@ -1077,10 +1075,10 @@ export function buildFipiSingleNumberPrompt(subject, options = {}) {
       : '  - Все темы и подблоки кодификатора ФИПИ для данного номера';
 
   const drillTitle = isFilteredBlocks
-    ? `ЕГЭ № ${taskSpec.num} (${totalCount} шт.) · ${chosenBlocks.map((b) => b.title.replace(/^.*?·\s*/, '')).join(', ').slice(0, 58)}`
-    : `Отработка ЕГЭ № ${taskSpec.num} · ${taskSpec.title} (${totalCount} зад.)`;
+    ? `ЕГЭ № ${taskSpec.num} (${count} шт.) · ${chosenBlocks.map((b) => b.title.replace(/^.*?·\s*/, '')).join(', ').slice(0, 58)}`
+    : `Отработка ЕГЭ № ${taskSpec.num} · ${taskSpec.title} (${count} зад.)`;
 
-  const estMinutes = Math.max(5, Math.round(totalCount * (taskSpec.part === 2 ? 8 : 2)));
+  const estMinutes = Math.max(5, Math.round(count * (taskSpec.part === 2 ? 8 : 2)));
 
   const headerSample = `{
   "id": "drill-${blueprint.key}-n${taskSpec.num}-${Math.floor(1000 + Math.random() * 9000)}",
@@ -1091,10 +1089,10 @@ export function buildFipiSingleNumberPrompt(subject, options = {}) {
   "fipiBlocks": ${JSON.stringify(chosenBlocks.map((b) => b.title))},
   "title": ${JSON.stringify(drillTitle)},
   "description": ${JSON.stringify(
-    `Интенсивная нарешка Задания № ${taskSpec.num} КИМ ФИПИ (${totalCount} разнообразных прототипов по ${taskSpec.points} перв. б.)`
+    `Интенсивная нарешка Задания № ${taskSpec.num} КИМ ФИПИ (${count} разнообразных прототипов по ${taskSpec.points} перв. б.)`
   )},
   "estimatedMinutes": ${estMinutes},
-  "tags": ${JSON.stringify(['ФИПИ', `ЕГЭ № ${taskSpec.num}`, `${totalCount} зад.`])},
+  "tags": ${JSON.stringify(['ФИПИ', `ЕГЭ № ${taskSpec.num}`, `${count} зад.`])},
   "questions": [ ... строго ${count} уникальных заданий № ${taskSpec.num} ... ]
 }`;
 
