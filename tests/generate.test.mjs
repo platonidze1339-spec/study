@@ -123,3 +123,34 @@ assert.deepEqual((await route({action:'models'})).models,['custom-primary','shar
 assert.equal((await route({prompt:'test',slot:1,model:'shared'})).content,sample);
 assert.deepEqual(sent.at(-1),['shared','Bearer key-one']);
 console.log('PASS multiple models per key, ambiguous IDs and disabled slots');
+
+// A ProxyAPI key replaces only slot 2, including diagnostic requests.
+Object.assign(config, {FOCUS_AI_KEY_2:'legacy', FOCUS_AI_MODEL_2:'old', FOCUS_PROXYAPI_KEY:'proxy-secret'});
+const proxyIds = ['gpt-6-luna','gpt-6.2-sol','gpt-6.3-astra'];
+assert.deepEqual((await route({action:'models'})).groups[1], {slot:2,models:proxyIds});
+const calls = [];
+globalThis.fetch = async (url,options) => {
+  calls.push([url,options.headers.Authorization,options.body && JSON.parse(options.body)]);
+  return Response.json({choices:[{message:{content:sample}}]});
+};
+assert.ok((await route({prompt:'test',slot:2,model:'old'})).error);
+assert.equal(calls.length,0);
+for (const model of proxyIds) {
+  assert.equal((await route({prompt:'test',slot:2,model})).content,sample);
+  const [url,auth,body] = calls.at(-1);
+  assert.equal(url,'https://api.proxyapi.ru/v1/chat/completions');
+  assert.equal(auth,'Bearer proxy-secret');
+  assert.equal(body.model,model);
+  assert.equal(body.max_completion_tokens,16384);
+  assert.equal(body.max_tokens,undefined);
+}
+await route({prompt:'test'});
+assert.deepEqual(calls.at(-1).slice(0,2),['https://api-key.shop/v1/chat/completions','Bearer key-one']);
+config.FOCUS_PROXYAPI_MODELS='shared';
+globalThis.fetch = async (url,options) => {
+  calls.push([url,options.headers.Authorization]);
+  return new Response(null,{status:404});
+};
+assert.match((await route({prompt:'test',slot:2,model:'shared'})).error,/api\.proxyapi\.ru/);
+assert.deepEqual(calls.slice(-2),['chat/completions','models'].map(path=>['https://api.proxyapi.ru/v1/'+path,'Bearer proxy-secret']));
+console.log('PASS ProxyAPI routing, defaults, overrides and diagnostics');

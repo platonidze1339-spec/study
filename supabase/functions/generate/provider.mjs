@@ -1,4 +1,6 @@
 export const base = 'https://api-key.shop/v1';
+const proxyBase = 'https://api.proxyapi.ru/v1';
+const proxyModels = 'gpt-6-luna,gpt-6.2-sol,gpt-6.3-astra';
 export const defaultModel = 'deepseek-v4-pro';
 
 export function parseModelIds(value) {
@@ -7,9 +9,11 @@ export function parseModelIds(value) {
 
 // Each slot has its own allowlist. Only slot numbers and model IDs leave the server.
 export async function handleStudyRequest(body, env, signal) {
-  const keys = [env('FOCUS_AI_KEY')?.trim(), env('FOCUS_AI_KEY_2')?.trim()];
+  // Keep each credential bound to its provider during migration.
+  const proxyKey = env('FOCUS_PROXYAPI_KEY')?.trim();
+  const keys = [env('FOCUS_AI_KEY')?.trim(), proxyKey || env('FOCUS_AI_KEY_2')?.trim()];
   const lists = [parseModelIds(env('FOCUS_AI_MODEL')?.trim() || defaultModel),
-    parseModelIds(env('FOCUS_AI_MODEL_2'))];
+    parseModelIds(proxyKey ? env('FOCUS_PROXYAPI_MODELS')?.trim() || proxyModels : env('FOCUS_AI_MODEL_2'))];
   const valid = id => /^[a-z0-9._:/@+-]{1,160}$/i.test(id) &&
     !keys.some(key => key && id.includes(key));
   const groups = [];
@@ -19,7 +23,8 @@ export async function handleStudyRequest(body, env, signal) {
     const models = keys[i] ? ids.filter(valid) : [];
     if (!models.length || models.length !== ids.length) {
       const suffix = i === 0 ? '' : '_2';
-      warnings.push('Проверьте FOCUS_AI_KEY' + suffix + ' и FOCUS_AI_MODEL' + suffix + '.');
+      warnings.push(i === 1 && proxyKey ? 'Проверьте FOCUS_PROXYAPI_MODELS.' :
+        'Проверьте FOCUS_AI_KEY' + suffix + ' и FOCUS_AI_MODEL' + suffix + '.');
     }
     if (models.length) groups.push({slot:i+1, models});
   });
@@ -35,12 +40,14 @@ export async function handleStudyRequest(body, env, signal) {
   const matches = groups.filter(group => (slot === undefined || group.slot === slot) && group.models.includes(model));
   if (matches.length > 1) return {error:'Модель есть у обоих ключей. Выберите ключ в настройках.'};
   if (!matches.length) return {error:useDefault ? warnings.join(' ') : 'Модель недоступна. Выберите другую в настройках.'};
-  return generate(body?.prompt, keys[matches[0].slot-1], model, signal, body?.image);
+  const selected = matches[0].slot;
+  return generate(body?.prompt, keys[selected-1], model, signal, body?.image, selected === 2 && !!proxyKey);
 }
 
-export async function listModels(key) {
+export async function listModels(key, useProxy = false) {
+  const endpoint = useProxy ? proxyBase : base;
   try {
-    const res = await fetch(base+'/models', {
+    const res = await fetch(endpoint+'/models', {
       headers:{Authorization:'Bearer '+key},redirect:'error',signal:AbortSignal.timeout(10000)
     });
     if (!res.ok) return {error:'GET /v1/models — HTTP '+res.status};
@@ -58,19 +65,21 @@ export function matchModel(ids) {
   return matches.length===1 ? matches[0] : null;
 }
 
-async function explain404(response,key,requested) {
+async function explain404(response,key,requested,useProxy) {
+  const endpoint = useProxy ? proxyBase : base;
   const data=await response.json().catch(()=>null);
   const msg=String(data?.error?.message || data?.message || '');
   const reason=/model|模型|модел/i.test(msg) ? 'Сервис сообщил об ошибке модели.' :
     /route|endpoint|path|url/i.test(msg) ? 'Сервис не нашёл путь запроса.' : '';
-  const {ids,error}=await listModels(key);
+  const {ids,error}=await listModels(key,useProxy);
   const info=error || (ids.includes(requested) ?
     'Модель есть в каталоге. Уточните у провайдера поддержку Chat Completions для вашего ключа.' :
     'Модели нет в списке. Доступны '+ids.filter(id=>/deepseek/i.test(id)).concat(ids).filter((v,i,a)=>a.indexOf(v)===i).slice(0,5).join(', ')+'.');
-  return {error:['HTTP 404 · POST '+base+'/chat/completions · '+requested,reason,info].filter(Boolean).join(' ')};
+  return {error:['HTTP 404 · POST '+endpoint+'/chat/completions · '+requested,reason,info].filter(Boolean).join(' ')};
 }
 
-export async function generate(prompt,key,model,signal,image) {
+export async function generate(prompt,key,model,signal,image,useProxy = false) {
+  const endpoint = useProxy ? proxyBase : base;
   if (!key) return {error:'На сервере не настроен ключ FOCUS_AI_KEY.'};
   if (typeof prompt !== 'string' || !prompt.trim() || prompt.length > 50000)
     return {error:'Проверьте размер запроса.'};
@@ -78,15 +87,15 @@ export async function generate(prompt,key,model,signal,image) {
       !/^data:image\/jpeg;base64,[a-z0-9+/]+=*$/i.test(image))) return {error:'Проверьте размер и формат изображения.'};
   const contentParts = image ? [{type:'text',text:prompt},{type:'image_url',image_url:{url:image}}] : prompt;
   try {
-    const response = await fetch(base+'/chat/completions',{
+    const response = await fetch(endpoint+'/chat/completions',{
       method:'POST', redirect:'error', signal:AbortSignal.any([signal,AbortSignal.timeout(240000)]),
       headers:{'Content-Type':'application/json',Authorization:'Bearer '+key},
       body:JSON.stringify({model:model || defaultModel,messages:[
         {role:'system',content:'Ты методист ЕГЭ. Создавай учебные материалы на русском языке. Проверь ответы. Отвечай только валидным JSON, экранируй LaTeX.'},
         {role:'user',content:contentParts}
-      ],max_tokens:16384})
+      ],[useProxy ? 'max_completion_tokens' : 'max_tokens']:16384})
     });
-    if (response.status===404) return await explain404(response,key,model || defaultModel);
+    if (response.status===404) return await explain404(response,key,model || defaultModel,useProxy);
     if (!response.ok) return {error:({
       401:'Провайдер отклонил ключ.',403:'Нет доступа к модели.',402:'Проверьте баланс API.',
       429:'Лимит запросов исчерпан. Попробуйте позже.',400:'Проверьте модель и параметры API.',
