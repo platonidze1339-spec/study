@@ -1,9 +1,9 @@
 import {store} from '../store/db.js';
 import {escapeHtml, openModal, showToast} from '../utils/helpers.js';
 import {blockText} from '../utils/noteBlocks.js';
-import {checkStudyResult} from '../utils/generate.js';
+import {checkStudyResult,studyGeneration,showStudyProgress} from '../utils/generate.js';
 import {requestStudyAI} from '../store/supabase.js';
-import {normalizeQuestionList} from './tests.js';
+import {normalizeQuestionList,renderActiveTestRunner} from './tests.js';
 import {chronologyPrompt} from '../utils/chronology.js';
 import {renderChronology} from './chronology.js';
 
@@ -62,14 +62,15 @@ export function openNoteAssistant({subject,topic,source='',image,apply,canReplac
       ${image ? `<img class="assistant-image" src="${escapeHtml(image)}" alt="Исходный снимок"><p>Для внешнего чата приложите этот снимок к промпту. Для генерации здесь нужна модель с поддержкой изображений.</p>` :
       `<label>Исходный материал<textarea class="ege-input" data-source rows="4" placeholder="Можно оставить пустым и составить конспект по теме">${escapeHtml(source)}</textarea></label>`}
       <textarea class="ege-input" rows="2" data-wishes placeholder="Дополнительные пожелания"></textarea>
-      <small>При генерации тема, материал${image ? ', снимок':''} и пожелания уйдут выбранной модели. Запрос может быть платным.</small>
+      <small>При генерации тема, материал${image ? ', снимок':''} и пожелания уйдут выбранной модели. Тесты и карточки создаются частями. Каждый запрос может быть платным.</small>
       <div class="nb-row"><button class="btn btn-primary btn-sm" data-generate>✦ Сгенерировать</button>
       <button class="btn btn-soft-blue btn-sm" data-copy>Копировать промпт</button>
       <button class="btn btn-soft btn-sm" data-paste>Вставить ответ</button></div>
       <textarea class="ege-input" rows="5" readonly hidden data-prompt></textarea>
       <div data-manual hidden><textarea class="ege-input" data-answer rows="5" placeholder="Вставьте ответ ИИ в формате JSON"></textarea>
       <button class="btn btn-soft-blue btn-sm" data-parse>Посмотреть результат</button></div>
-      <div role="status"></div><div class="nb-preview" hidden></div>
+      <div role="status"></div>
+      <button class="btn btn-primary" data-start hidden>Начать тест с автосохранением</button><div class="nb-preview" hidden></div>
       <div data-save hidden><div class="nb-row"><button class="btn btn-primary btn-sm" data-insert></button>
       <button class="btn btn-soft btn-sm" data-replace>Заменить выделение</button></div></div>`;
     const select = get('select'), status = get('[role=status]'), answer = get('[data-answer]');
@@ -79,12 +80,24 @@ export function openNoteAssistant({subject,topic,source='',image,apply,canReplac
     });
     observer.observe(sheet.parentNode.parentNode,{childList:true});
     get('[data-cancel]').onclick = close;
-    let result;
+    let result, pending;
+    const start = get('[data-start]');
+    start.onclick = () => {
+      const job = pending;
+      sheet.oninput = null;
+      sheet.classList.remove('notebook-dialog');
+      const test = {id:job.result.id,title:job.result.title,subjectId:subject.id,topicId:topic.id,questions:job.items};
+      renderActiveTestRunner(sheet,subject,topic,test,'practice',{job,controller,
+        onExit:close,exitLabel:'В конспект',backResultsLabel:'В конспект'});
+      sheet.scrollTop = 0;
+    };
     const action = () => select.value;
     const study = () => ['test','cards'].includes(action());
     const count = () => Number(get('input').value);
     function reset() {
-      result = null;
+      result = pending = null;
+      get('[data-generate]').textContent = '✦ Сгенерировать';
+      start.hidden = true;
       get('[data-count]').hidden = !study();
       get('[data-save]').hidden = get('.nb-preview').hidden = get('[data-prompt]').hidden = true;
       status.textContent = '';
@@ -124,12 +137,32 @@ export function openNoteAssistant({subject,topic,source='',image,apply,canReplac
     }
     get('[data-parse]').onclick = preview;
     get('[data-generate]').onclick = async () => {
+      const retry = pending?.error ? pending : null;
       reset();
       const fields = sheet.querySelectorAll('input,textarea,select,button:not([data-cancel])');
       try {
         const prompt = promptText();
         fields.forEach(x=>x.disabled=true);
         status.textContent='Генерирую…';
+        if (study()) {
+          const kind = action(), sourceText = get('[data-source]')?.value.trim();
+          const wishes = get('[data-wishes]').value.trim();
+          const build = size => noteTaskPrompt(kind,subject,topic,sourceText,wishes,size);
+          const job = pending = retry || studyGeneration({prompt:build,count:count(),cards:action()==='cards',signal:controller.signal});
+          job.update = () => {
+            showStudyProgress(status,job);
+            if (job.error) get('[data-generate]').textContent = 'Повторить часть';
+            start.hidden = !job.items.length || action()!=='test';
+            start.disabled = false;
+          };
+          await job.run();
+          if (!start.isConnected || !job.done) return;
+          answer.value = JSON.stringify(job.result);
+          preview();
+          pending = job;
+          start.hidden = action()!=='test';
+          return;
+        }
         const raw = await requestStudyAI(prompt,controller.signal,image);
         if (!sheet.isConnected) return;
         answer.value=raw;

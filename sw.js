@@ -1,6 +1,6 @@
 // The build replaces this block with a content hash and the complete asset list.
 // assets:start
-const VERSION = 'C1F0909D334ABB5E4F01';
+const VERSION = 'B6B34250C5FEEDE1138F';
 const CORE_ASSETS = ["./assets/icons/icon.svg","./content/tests/AI_TEST_TEMPLATE.md","./content/tests/history/hist-kiev-01.test.js","./content/tests/history/hist-slavs-01.test.js","./content/tests/manifest.js","./content/tests/math/math-trig-01.test.js","./content/tests/russian/rus-accent-01.test.js","./content/tests/russian/rus-roots-01.test.js","./content/tests/social/soc-econ-01.test.js","./index.html","./manifest.webmanifest","./src/app.js","./src/store/db.js","./src/store/idb.js","./src/store/merge.js","./src/store/seed.js","./src/store/supabase.js","./src/utils/aiJsonParser.js","./src/utils/chronology.js","./src/utils/egeScale.js","./src/utils/fipiBlueprint.js","./src/utils/generate.js","./src/utils/helpers.js","./src/utils/math.js","./src/utils/noteBlocks.js","./src/utils/studyPlan.js","./src/views/chronology.js","./src/views/editor.js","./src/views/home.js","./src/views/mocks.js","./src/views/noteAssistant.js","./src/views/noteImage.js","./src/views/noteSearch.js","./src/views/noteTools.js","./src/views/noteViewport.js","./src/views/schedule.js","./src/views/settings.js","./src/views/subject.js","./src/views/tests.js","./styles/components.css","./styles/layout.css","./styles/notebook.css","./styles/tokens.css"];
 // assets:end
 const PREFIX = 'focus-study:' + self.registration.scope + ':';

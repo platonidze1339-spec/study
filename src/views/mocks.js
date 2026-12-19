@@ -476,12 +476,16 @@ function renderFipiVariantsSection(
   });
 
   addStudyButton(mount.querySelector('#btn-copy-var-prompt'), 'Создать пробник', () => ({
-    context: subject.name, prompt: makeVariantPrompt(), tasks: resolvedTasks,
+    context: subject.name, prompt: (_,tasks)=>makeVariantPrompt(tasks), tasks: resolvedTasks,
+    start: (job,controller) => startStudyMock(job,controller,mount,rootContainer,subject,launchMistakesFn,
+      isFullBlocks && bState.partScope === 'all' ? 'full_mock' : 'block_mock',
+      blueprint.blocks.filter(b=>bState.selectedBlockIds.includes(b.id))),
     save: data => saveStudyMock(data, subject, isFullBlocks && bState.partScope === 'all' ? 'full_mock' : 'block_mock',
       rootContainer, blueprint.blocks.filter(b=>bState.selectedBlockIds.includes(b.id)))
   }));
-  const makeVariantPrompt = () =>
+  const makeVariantPrompt = batchTasks =>
     buildFipiVariantPrompt(subject, {
+      batchTasks,
       selectedBlockIds: bState.selectedBlockIds,
       partScope: bState.partScope,
       difficulty: bState.variantDifficulty,
@@ -832,14 +836,18 @@ function renderFipiSingleNumberSection(
   });
 
   addStudyButton(mount.querySelector('#btn-copy-drill-prompt'), 'Создать задания', () => ({
-    context: subject.name + ' · № ' + activeTask.num, prompt: makeDrillPrompt(),
+    context: subject.name + ' · № ' + activeTask.num, prompt: size=>makeDrillPrompt(size),
     tasks: Array.from({length:bState.drillCount},()=>activeTask),
+    start: (job,controller) => startStudyMock(job,controller,mount,rootContainer,subject,launchMistakesFn,
+      'number_drill',getBlocksForTaskNumber(blueprint,activeTask.num).filter(b=>!bState.drillSubBlockIds.length ||
+        bState.drillSubBlockIds.includes(b.id)),activeTask.num),
     save: data => saveStudyMock(data,subject,'number_drill',rootContainer,
       getBlocksForTaskNumber(blueprint,activeTask.num).filter(b=>!bState.drillSubBlockIds.length ||
         bState.drillSubBlockIds.includes(b.id)),activeTask.num)
   }));
-  const makeDrillPrompt = () =>
+  const makeDrillPrompt = batchSize =>
     buildFipiSingleNumberPrompt(subject, {
+      batchSize,
       taskNumber: activeTask.num,
       selectedSubBlockIds: bState.drillSubBlockIds,
       count: bState.drillCount,
@@ -997,9 +1005,23 @@ function bindFipiTestCardEvents(
   });
 }
 
-function saveStudyMock(data,subject,kind,container,blocks,num) {
+function startStudyMock(job,controller,mount,root,subject,drill,kind,blocks,num) {
+  root.querySelector('[data-mistake-bank]')?.remove();
+  const test = {...job.result};
+  setMockMetadata(test,subject,kind,blocks,num);
+  renderActiveTestRunner(mount,subject,null,test,num ? 'practice' : 'exam',{
+    job,controller,exitLabel:'К пробникам',backResultsLabel:'К пробникам',
+    onExit:()=>renderMocksView(root),onDrillMistakes:drill
+  });
+}
+
+function setMockMetadata(data,subject,kind,blocks,num) {
   Object.assign(data,{subjectId:subject.id,topicId:'__fipi__',fipiKind:kind,
     fipiBlocks:blocks.map(b=>b.title),targetEgeNumber:num ? String(num) : undefined});
+}
+
+function saveStudyMock(data,subject,kind,container,blocks,num) {
+  setMockMetadata(data,subject,kind,blocks,num);
   data.questions = normalizeQuestionList(data.questions,data);
   store.addCustomTestFromCode(data);
   activeMocksSubTab = num ? 'drills' : 'variants';
