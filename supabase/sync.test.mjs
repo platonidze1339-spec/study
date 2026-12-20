@@ -15,6 +15,7 @@ let row, version = 0, race = false, uploads = 0, patch;
 const files = new Map();
 async function fetch(url, {method, body, headers}) {
   assert.equal(headers.Authorization, 'Bearer test');
+  if (url.endsWith('/rpc/focus_claim_device')) return Response.json('ok');
   if (url.includes('/storage/')) {
     if (body) { files.set(url.split('/').pop(),body); uploads++; return Response.json({}); }
     return new Response(files.get(url.split('/').pop()));
@@ -56,6 +57,7 @@ function device(meta = {}) {
     refreshTab:()=>{store.stale=true;}};
   const context = {
     store, fetch, AbortSignal, Blob, crypto, structuredClone, showToast(){}, PERSONAL_EMPTY_DATA,
+    localStorage:{getItem:()=>null,setItem(){}},
     mergeStudy, workspaceKey, studyChanges, referencedImages,validateStudyData,
     idb:{versions:new Map(),current:async()=>!store.outdated,
       getMeta:async()=>{store.reads++;return meta.base;},setMeta:async(_,x)=>{meta.base=x;}},

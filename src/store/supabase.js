@@ -82,6 +82,32 @@ let localStore, timerCloud, liveSocket, cloudBusy = false, cloudPending = false;
 let cloudStatus = '', cloudConflict = null, cloudPanel = null;
 let lastSync = null;
 let accessChanged, readyUser;
+const deviceKeyName = 'study.browser.' + projectUrl;
+
+async function checkStudyDevice(session) {
+  let key = localStorage.getItem(deviceKeyName);
+  if (!key) {
+    key = crypto.randomUUID();
+    localStorage.setItem(deviceKeyName,key);
+  }
+  let result;
+  try {
+    result = await cloudRequest('/rest/v1/rpc/focus_claim_device', {device_key:key}, session);
+  } catch (error) {
+    // Pages can be updated before the SQL migration. Only tolerate a missing
+    // RPC on an installation that has never seen the new endpoint.
+    if (error.status === 404 && error.code === 'PGRST202' &&
+        !localStorage.getItem(deviceKeyName+'.active')) return;
+    throw error;
+  }
+  localStorage.setItem(deviceKeyName+'.active','1');
+  if (result === 'ok') return;
+  const reason = result === 'limit' ? 'Лимит устройств исчерпан. Попросите администратора сбросить привязку или увеличить лимит.' :
+    result === 'blocked' ? 'Вход для этого аккаунта отключён администратором.' :
+    result === 'reset' ? 'Привязка устройства сброшена. Войдите заново.' :
+    'Сессия устройства недействительна. Войдите заново.';
+  throw Object.assign(Error(reason), {code:'device_denied'});
+}
 
 export function accountStage() {
   if (!cloudSession) return 'login';
@@ -96,6 +122,12 @@ export function signInStudy(email, password) {
     const saved = await idb.getMeta(cloudMeta);
     if (saved && saved.user !== data.user.id) {
       throw Error('На устройстве сохранены данные другого аккаунта. Откройте отдельный профиль браузера.');
+    }
+    try {
+      await checkStudyDevice(data);
+    } catch (error) {
+      cloudRequest('/auth/v1/logout?scope=local', {}, data).catch(()=>{});
+      throw error;
     }
     if (!await localStore.setAppMode('personal')) throw Error('Не удалось открыть личные данные.');
     saveSession(data);
@@ -128,7 +160,8 @@ function cloudReport(message) {
 
 function scheduleCloud(delay = 800) {
   clearTimeout(timerCloud);
-  if (!cloudSession || localStore.mode !== 'personal' || !navigator.onLine) {
+  if (localStore.mode !== 'personal') liveSocket?.close();
+  if (!cloudSession || !navigator.onLine) {
     liveSocket?.close();
     if (!navigator.onLine) cloudReport('Нет сети. Повторим после подключения.');
     return;
@@ -247,7 +280,7 @@ async function syncWorkspace(choice) {
   if (cloudBusy) { cloudPending = true; return; }
   const store = localStore;
   let session = cloudSession;
-  if (!session || store.mode !== 'personal' || !navigator.onLine || store.dirty || store.busy) return;
+  if (!session || !navigator.onLine || store.dirty || store.busy) return;
   if (!choice && store.scrolling()) return scheduleCloud(650);
   const change = store.change;
   const active = () => session === cloudSession && store.mode === 'personal' &&
@@ -261,6 +294,8 @@ async function syncWorkspace(choice) {
       saveSession(updated);
       session = updated;
     }
+    await checkStudyDevice(session);
+    if (!active()) return;
     subscribeCloud(session);
     const user = session.user.id;
     const path = '/rest/v1/study_backups?user_id=eq.' + user;
@@ -367,11 +402,17 @@ async function syncWorkspace(choice) {
     if (active()) cloudReport('Синхронизировано');
     else scheduleCloud();
   } catch (error) {
-    if (!active()) return;
+    if (session !== cloudSession) return;
+    if (error.code === 'device_denied') {
+      signOutStudy();
+      showToast(error.message);
+      return;
+    }
     if (error.status === 401 || ['refresh_token_not_found','refresh_token_already_used','session_not_found','session_expired','invalid_grant'].includes(error.code)) {
       saveSession(null);
       return cloudReport('Войдите снова');
     }
+    if (!active()) return;
     cloudReport('Обмен приостановлен. ' + error.message);
     scheduleCloud(error.status === 409 ? 500 : 15000);
   } finally {

@@ -21,6 +21,7 @@ async function exercise() {
     window.WebSocket = undefined;
     const {requestStudyAI} = await import('./src/store/supabase.js');
     let revision = 0;
+    let deviceResult = 'limit', browserKey, revoked = 0;
     const firstId='openai/gpt-6-luna', secondId='openai/gpt-5.6-sol';
     const oldKey='study.ai.model.https://ozqjetdcpgzoeprgsjvg.supabase.co.tester';
     localStorage.setItem(oldKey,'2|discarded');
@@ -32,7 +33,16 @@ async function exercise() {
           Response.json({user:{id:'tester',email},access_token:'browser-test',expires_at:9999999999}) :
           Response.json({msg:'Invalid login credentials'},{status:400});
       }
-      if (String(url).includes('/auth/v1/logout')) return new Response(null,{status:204});
+      if (String(url).endsWith('/rpc/focus_claim_device')) {
+        const key = JSON.parse(options.body).device_key;
+        assert(key && (!browserKey || browserKey === key),'stable device key');
+        browserKey = key;
+        return Response.json(deviceResult);
+      }
+      if (String(url).includes('/auth/v1/logout')) {
+        revoked++;
+        return new Response(null,{status:204});
+      }
       if (String(url).includes('/rest/v1/study_backups')) {
         if (options.method === 'POST') revision++;
         return Response.json(revision ? [{revision}] : []);
@@ -71,6 +81,10 @@ async function exercise() {
     previous.profile.studySubjectId = previous.profile.lastSubjectId = 'history';
     await idb.saveWorkspace('personal',previous);
     login.elements.password.value='test-pass';
+    login.requestSubmit();
+    await until('#study-login [role=alert]:not(:empty)');
+    assert(login.innerText.includes('Лимит устройств') && !revision && revoked===1,'device limit before sync');
+    deviceResult='ok';
     login.requestSubmit();
     const profile = await until('#study-profile');
     checkLayout();
@@ -115,13 +129,22 @@ async function exercise() {
     selector().value = firstId;
     selector().dispatchEvent(new Event('change'));
     assert(await requestStudyAI('test',new AbortController().signal) === firstId, 'switch back');
-    document.querySelector('#cloud [value=logout]').click();
+    deviceResult='reset';
+    document.querySelector('#cloud [value=sync]').click();
     const repeat = await until('#study-login');
+    assert(revoked===2,'reset clears the session');
+    deviceResult='ok';
     repeat.elements.email.value='test@example.com';
     repeat.elements.password.value='test-pass';
     repeat.requestSubmit();
     (await until('[data-nav=settings]')).click();
     assert(store.workspace.student.name==='Тест','repeat login');
+    document.querySelector('#cloud [value=logout]').click();
+    const again = await until('#study-login');
+    again.elements.email.value='test@example.com';
+    again.elements.password.value='test-pass';
+    again.requestSubmit();
+    (await until('[data-nav=settings]')).click();
     assert(!store.getSubject('history') && !store.state.profile.studySubjectId &&
       store.state.profile.lastSubjectId==='russian','removed selection');
     document.querySelector('[data-restore-subject]').click();
