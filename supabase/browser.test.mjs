@@ -20,6 +20,7 @@ async function exercise() {
     const originalFetch = window.fetch;
     window.WebSocket = undefined;
     const {requestStudyAI} = await import('./src/store/supabase.js');
+    const switching = sessionStorage.getItem('switch-test');
     let revision = 0;
     let deviceResult = 'limit', browserKey, revoked = 0;
     const firstId='openai/gpt-6-luna', secondId='openai/gpt-5.6-sol';
@@ -29,8 +30,8 @@ async function exercise() {
     window.fetch = async (url, options) => {
       if (String(url).includes('/auth/v1/token?grant_type=password')) {
         const {email,password} = JSON.parse(options.body);
-        return password === 'test-pass' && email === 'test@example.com' ?
-          Response.json({user:{id:'tester',email},access_token:'browser-test',expires_at:9999999999}) :
+        return password === 'test-pass' && email === (switching ? 'second@example.com' : 'test@example.com') ?
+          Response.json({user:{id:switching ? 'second' : 'tester',email},access_token:'browser-test',expires_at:9999999999}) :
           Response.json({msg:'Invalid login credentials'},{status:400});
       }
       if (String(url).endsWith('/rpc/focus_claim_device')) {
@@ -59,6 +60,19 @@ async function exercise() {
       for (let i=0; i<100 && document.querySelector('#study-ai button').disabled; i++) await wait(20);
     };
     const login = await until('#study-login');
+    if (switching) {
+      deviceResult = 'ok';
+      assert(!store.workspace.student?.name && !await idb.getMedia('img1'), 'old profile or media');
+      assert(!localStorage.getItem('focus.notes.test') && !localStorage.getItem('focus_ios_study_pwa_v1_personal'), 'old drafts');
+      assert(localStorage.getItem('unrelated')==='keep', 'unrelated storage');
+      login.elements.email.value='second@example.com';
+      login.elements.password.value='test-pass';
+      login.requestSubmit();
+      await until('#study-profile');
+      assert(browserKey === switching && !store.workspace.student?.name && !store.workspace.oge, 'clean second account');
+      await fetch('/result', {method:'POST', body:'PASS'});
+      return;
+    }
     const installBox = await until('#install-focus[open]');
     const installAction = installBox.querySelector('[data-install-action]');
     const installLink = await until('[data-install-focus]');
@@ -166,6 +180,9 @@ async function exercise() {
     assert(store.workspace.student.name==='Тест','repeat login');
     document.querySelector('#cloud [value=logout]').click();
     const again = await until('#study-login');
+    window.confirm = () => false;
+    document.querySelector('[data-clear-device]').click();
+    assert(store.workspace.student.name==='Тест','cancel clearing');
     again.elements.email.value='test@example.com';
     again.elements.password.value='test-pass';
     again.requestSubmit();
@@ -311,7 +328,14 @@ async function exercise() {
     document.body.append(frame);
     for (let i=0; i<80 && !frame.contentDocument?.querySelector('[data-nav]'); i++) await wait(100);
     assert(frame.contentDocument?.querySelector('[data-nav]'), 'offline startup');
-    await fetch('/result', {method:'POST', body:'PASS'});
+    await fetch('/online', {method:'POST'});
+    click('[data-nav=settings]');
+    localStorage.setItem('focus.notes.test','private');
+    localStorage.setItem('focus_ios_study_pwa_v1_personal','private');
+    localStorage.setItem('unrelated','keep');
+    sessionStorage.setItem('switch-test',browserKey);
+    window.confirm = () => true;
+    click('#cloud [value=clear]');
   } catch (error) {
     await fetch('/result', {method:'POST', body:String(error.stack || error)});
   }
@@ -329,6 +353,7 @@ const server = createServer((req,res) => {
     req.on('end', () => { res.end(); report.resolve(result); });
     return;
   }
+  if (req.url === '/online') { offline = false; res.end(); return; }
   if (req.url === '/offline') { offline = true; res.end(); return; }
   const file = resolve(root, req.url === '/test' ? 'index.html' : req.url.slice(1));
   if (offline || !file.startsWith(root + sep) || !existsSync(file)) {
@@ -357,7 +382,7 @@ const timer = setTimeout(() => report.reject(new Error('Browser test timed out')
 try {
   const result = await report.promise;
   if (result !== 'PASS') throw new Error(result);
-  console.log('PASS: Chrome, IndexedDB, concurrent writes, media, snapshots, offline startup');
+  console.log('PASS: Chrome, IndexedDB, concurrent writes, media, snapshots, offline startup, account switch');
 } finally {
   clearTimeout(timer);
   chrome.kill();

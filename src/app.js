@@ -9,7 +9,7 @@ import { renderScheduleView } from './views/schedule.js';
 import { renderSettingsView } from './views/settings.js';
 import { watchNoteViewport } from './views/noteViewport.js';
 
-import { startCloud, accountStage } from './store/supabase.js';
+import { startCloud, accountStage, prepareStudyDevice } from './store/supabase.js';
 import { renderWelcome } from './views/welcome.js';
 
 class FocusStudyApp {
@@ -37,6 +37,13 @@ class FocusStudyApp {
   }
 
   async boot() {
+    try {
+      await prepareStudyDevice(store);
+    } catch {
+      this.root.innerHTML = '<main class="card welcome"><p>Не удалось открыть хранилище для очистки. Проверьте доступ к данным сайта и повторите попытку.</p><button class="btn btn-primary">Повторить</button></main>';
+      this.root.querySelector('button').onclick = () => location.reload();
+      return;
+    }
     await store.init();
     watchNoteViewport(this.root);
     store.onStatus = () => this.updateStatus();

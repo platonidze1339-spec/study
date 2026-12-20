@@ -78,6 +78,18 @@ class IndexedDbEngine {
     return next;
   }
 
+  async clearForSignOut() {
+    const db = await this.open();
+    await new Promise((resolve, reject) => {
+      const tx = db.transaction(Array.from(db.objectStoreNames), 'readwrite');
+      for (const name of db.objectStoreNames) tx.objectStore(name).clear();
+      tx.oncomplete = resolve;
+      tx.onabort = () => reject(tx.error || Error('Не удалось очистить базу'));
+    });
+    this.versions.clear();
+    this.savedTimes.clear();
+  }
+
   async getMeta(key) {
     const db = await this.open();
     return new Promise((resolve, reject) => {

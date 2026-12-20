@@ -14,7 +14,7 @@ async function cloudRequest(path, body, session, prefer, method) {
   if (session) headers.Authorization = 'Bearer ' + session.access_token;
   if (prefer) headers.Prefer = prefer;
   const response = await fetch(projectUrl + path, {
-    method: method || (body ? 'POST' : 'GET'), headers, cache: 'no-store',
+    keepalive: path.startsWith('/auth/v1/logout'), method: method || (body ? 'POST' : 'GET'), headers, cache: 'no-store',
     body: binary ? body : JSON.stringify(body), signal: AbortSignal.timeout(30000)
   });
   if (!response.ok) {
@@ -121,7 +121,8 @@ export function signInStudy(email, password) {
     if (!data.access_token || !data.user?.id) throw Error('Не удалось подтвердить вход.');
     const saved = await idb.getMeta(cloudMeta);
     if (saved && saved.user !== data.user.id) {
-      throw Error('На устройстве сохранены данные другого аккаунта. Откройте отдельный профиль браузера.');
+      cloudRequest('/auth/v1/logout?scope=local', {}, data).catch(()=>{});
+      throw Error('На устройстве сохранены данные другого аккаунта. Нажмите «Очистить данные на устройстве», чтобы сменить аккаунт.');
     }
     try {
       await checkStudyDevice(data);
@@ -140,6 +141,55 @@ export function signOutStudy() {
   if (session) return cloudRequest('/auth/v1/logout?scope=local', {}, session).catch(() => {
     showToast('Выход выполнен только на этом устройстве');
   });
+}
+
+const resetKey = 'study.clearPending';
+
+function reloadForReset(store) {
+  cloudSession = null;
+  clearTimeout(timerCloud);
+  liveSocket?.close();
+  clearTimeout(store.saveDebounceTimer);
+  store.saveDebounceTimer = null;
+  store.dirty = false;
+  location.reload();
+}
+
+export function clearStudyDevice() {
+  if (!confirm('Очистить данные «Фокуса» на этом устройстве и перейти ко входу?\n\nБудут удалены данные ЕГЭ и ОГЭ, демо, снимки, изображения и настройки во всех вкладках. Несинхронизированные изменения будут потеряны. Аккаунт и данные в облаке сохранятся.')) return;
+  try {
+    localStorage.setItem(resetKey, '1');
+  } catch {
+    alert('Не удалось начать очистку. Проверьте доступ к хранилищу браузера.');
+    return;
+  }
+  if (cloudSession) cloudRequest('/auth/v1/logout?scope=local', {}, cloudSession).catch(()=>{});
+  reloadForReset(localStore);
+}
+
+// Reload first to discard timers, editor drafts and in-flight sync. Retry an
+// interrupted reset before any workspace can be loaded or migrated.
+export function prepareStudyDevice(store) {
+  window.addEventListener('storage', event => {
+    if (event.key === resetKey && event.newValue) reloadForReset(store);
+  });
+  const reset = async () => {
+    if (!localStorage.getItem(resetKey)) return;
+    await idb.clearForSignOut();
+    for (const key of Object.keys(localStorage)) {
+      if (key === cloudKey || key.startsWith('study.ai.') ||
+          key.startsWith('focus_ios_study_pwa_v1') ||
+          (key.startsWith('focus.') && !key.startsWith('focus.install.'))) {
+        localStorage.removeItem(key);
+      }
+    }
+    localStorage.removeItem(resetKey);
+    document.documentElement.dataset.appearance = 'auto';
+    window.dispatchEvent(new Event('focus-appearance'));
+  };
+  if (localStorage.getItem(resetKey)) {
+    return navigator.locks ? navigator.locks.request(resetKey, reset) : reset();
+  }
 }
 
 function markCloudReady() {
@@ -452,7 +502,7 @@ export function mountSupabase(root, store, onSessionChange) {
     const text = cloudStatus || (loading ? 'Проверяем сохранённые данные…' : cloudSession && personal ? 'Синхронизация включена' : '');
     const detail = root.querySelector('.cloud-detail');
     const info = [cloudSession?.user.email,
-      personal ? 'После входа личные данные и изображения синхронизируются автоматически. Выход оставляет данные на устройстве.' :
+      personal ? 'После входа личные данные и изображения синхронизируются автоматически. Обычный выход сохраняет данные на устройстве. Для смены аккаунта выберите выход с очисткой.' :
         'Для синхронизации выключите тестовый режим.'].filter(Boolean).join(' · ');
     if (status.textContent !== text) status.textContent = text;
     if (loading) detail.textContent = cloudSession?.user.email || '';
@@ -466,7 +516,8 @@ export function mountSupabase(root, store, onSessionChange) {
       (personal ? (cloudConflict ? button('push', 'Оставить данные устройства') +
         (cloudConflict.revision ? button('pull', 'Загрузить из облака') : '') :
         loading ? button('sync', 'Проверить ещё раз') :
-        button('sync', 'Проверить обновления') + button('history', 'История версий')) : '') + button('logout', 'Выйти');
+        button('sync', 'Проверить обновления') + button('history', 'История версий')) : '') + button('logout', 'Выйти') +
+      button('clear', 'Выйти и очистить данные');
   }
   const history = document.createElement('div');
   root.append(history);
@@ -499,6 +550,7 @@ export function mountSupabase(root, store, onSessionChange) {
   form.onsubmit = async event => {
     event.preventDefault();
     const action = event.submitter?.value || 'sync';
+    if (action === 'clear') return clearStudyDevice();
     form.querySelectorAll('button').forEach(b => b.disabled = true);
     status.textContent = 'Подождите…';
     try {

@@ -1,7 +1,7 @@
 import { store } from '../store/db.js';
 import { PERSONAL_EMPTY_DATA } from '../store/seed.js';
 import { workspaceKey } from '../store/merge.js';
-import { signInStudy, signOutStudy, mountSupabase } from '../store/supabase.js';
+import { signInStudy, signOutStudy, clearStudyDevice, mountSupabase } from '../store/supabase.js';
 import { escapeHtml } from '../utils/helpers.js';
 import { FIPI_SUBJECT_CATALOG } from '../utils/fipiBlueprint.js';
 import { trainerSubject } from '../utils/trainerCatalog.js';
@@ -41,13 +41,16 @@ export function renderWelcome(root, stage) {
         <p role="alert"></p>
         <button class="btn btn-primary">Войти</button>
       </form>
+      <button class="section-link" style="display:block;margin:12px auto 0" data-clear-device>Очистить данные на устройстве</button>
       <button class="section-link" data-install-focus>Установить «Фокус»</button>`;
     const form = body.querySelector('form');
+    const clear = body.querySelector('[data-clear-device]');
+    clear.onclick = clearStudyDevice;
     const button = form.querySelector('button');
     form.onsubmit = async event => {
       event.preventDefault();
       if (button.disabled) return;
-      button.disabled = true;
+      clear.disabled = button.disabled = true;
       button.textContent = 'Входим…';
       const error = form.querySelector('[role=alert]');
       error.textContent = '';
@@ -58,7 +61,7 @@ export function renderWelcome(root, stage) {
           e.status === 400 || e.status === 401 ? 'Проверьте почту и пароль.' :
           e.status || e.name === 'TimeoutError' || e instanceof TypeError ?
             'Не удалось подключиться. Проверьте интернет и повторите вход.' : e.message;
-        button.disabled = false;
+        clear.disabled = button.disabled = false;
         button.textContent = 'Войти';
       }
     };
