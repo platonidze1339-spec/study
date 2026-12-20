@@ -17,6 +17,7 @@ export function renderSettingsView(container) {
         <div class="eyebrow-date">Параметры приложения</div>
         <h1 class="large-title">Настройки</h1>
       </header>
+      <button class="btn btn-soft" data-install-focus style="width:100%;margin-bottom:12px">Установить «Фокус»</button>
 
       ${student ? `<section class="card" style="overflow-wrap:anywhere;margin-bottom:12px">
         <h2 class="section-title">${escapeHtml(student.name)}</h2>

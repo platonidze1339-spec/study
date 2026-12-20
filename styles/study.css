@@ -513,3 +513,23 @@ summary {cursor:pointer}
 @media(max-width:400px) {
   .welcome-grid label {font-size:13px;padding:8px 5px;gap:4px}
 }
+
+/* Installation prompt */
+html:not([data-can-install]) [data-install-focus] {display:none}
+.welcome [data-install-focus] {display:block;margin:12px auto 0}
+#install-focus {
+  width:min(392px,calc(100% - 28px));max-height:calc(100dvh - var(--safe-top) - var(--safe-bottom) - 32px);
+  margin:auto;padding:26px 22px 16px;border:1px solid var(--border-hairline);border-radius:26px;
+  background:var(--bg-card);color:var(--text-primary);text-align:center;overflow:auto;
+  box-shadow:0 20px 70px #080b2133;overscroll-behavior:contain
+}
+#install-focus::backdrop {background:#0b152a66;backdrop-filter:blur(5px)}
+body:has(#install-focus[open]) {overflow:hidden}
+#install-focus img {display:block;margin:0 auto 16px;box-shadow:0 5px 16px #09153415;border-radius:15px}
+#install-focus h2 {font-size:23px;letter-spacing:-.03em;line-height:1.2}
+#install-focus p {font-size:15px;color:var(--text-secondary);line-height:1.48;margin:10px 0 20px}
+#install-focus ol {text-align:left;padding-left:22px;font-size:15px;line-height:1.45;margin-bottom:16px}
+#install-focus li+li {margin-top:9px}
+#install-focus li::marker {color:var(--ios-blue);font-weight:700}
+#install-focus button {width:100%;min-height:46px}
+#install-focus .section-link {color:var(--ios-blue);margin-top:4px}

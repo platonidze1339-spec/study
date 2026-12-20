@@ -59,6 +59,31 @@ async function exercise() {
       for (let i=0; i<100 && document.querySelector('#study-ai button').disabled; i++) await wait(20);
     };
     const login = await until('#study-login');
+    const installBox = await until('#install-focus[open]');
+    const installAction = installBox.querySelector('[data-install-action]');
+    const installLink = await until('[data-install-focus]');
+    installBox.style.width='min(347px,calc(100% - 28px))';
+    for (const theme of ['dark','light']) {
+      document.documentElement.dataset.theme=theme;
+      assert(installBox.scrollWidth===installBox.clientWidth,'install dialog fits '+theme);
+    }
+    if (installAction.textContent==='Как установить') {
+      installAction.click();
+      assert(!installBox.querySelector('ol').hidden && installBox.querySelectorAll('li').length>=2,'manual steps');
+    }
+    installBox.querySelector('[data-install-later]').click();
+    for (let i=0;i<50 && !localStorage.getItem('focus.install.after');i++) await wait(20);
+    assert(!installBox.open && Number(localStorage.getItem('focus.install.after'))>Date.now(),'snooze install');
+    installLink.click();
+    let prompted=0;
+    const offer = Object.assign(new Event('beforeinstallprompt',{cancelable:true}),{
+      prompt:async()=>{prompted++;},userChoice:Promise.resolve({outcome:'accepted'})
+    });
+    window.dispatchEvent(offer);
+    assert(installBox.open && offer.defaultPrevented && installAction.textContent==='Установить','native install offer');
+    installAction.click();
+    await wait(20);
+    assert(prompted===1 && !installBox.open && !installLink.offsetWidth,'hide after install');
     const checkLayout = () => {
       const shell = document.querySelector('#app');
       shell.style.width='375px';
@@ -293,7 +318,8 @@ async function exercise() {
 }
 
 const root = resolve(process.argv[2] || 'pages-build');
-const types = {'.js':'text/javascript','.html':'text/html','.css':'text/css','.svg':'image/svg+xml'};
+const types = {'.js':'text/javascript','.html':'text/html','.css':'text/css','.svg':'image/svg+xml',
+  '.png':'image/png','.webmanifest':'application/manifest+json'};
 const report = Promise.withResolvers();
 let offline = false;
 const server = createServer((req,res) => {

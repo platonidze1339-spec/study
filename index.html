@@ -30,7 +30,7 @@
   </script>
   <link rel="manifest" href="./manifest.webmanifest" />
   <link rel="icon" type="image/svg+xml" href="./assets/icons/icon.svg" />
-  <link rel="apple-touch-icon" href="./assets/icons/icon.svg" />
+  <link rel="apple-touch-icon" sizes="180x180" href="./assets/icons/icon-180.png" />
 
   <link rel="stylesheet" href="./styles/tokens.css" />
   <link rel="stylesheet" href="./styles/layout.css" />
@@ -48,6 +48,15 @@
     <button class="btn btn-soft btn-sm" id="rescue-json">Скачать JSON</button>
   </aside>
   <div id="toast-root"></div>
+  <dialog id="install-focus" aria-labelledby="install-title" aria-describedby="install-info">
+    <img src="./assets/icons/icon.svg" width="64" height="64" alt="" />
+    <h2 id="install-title">Установить «Фокус»?</h2>
+    <p id="install-info">Открывай «Фокус» с главного экрана и повторяй сохранённые материалы даже без интернета.</p>
+    <ol hidden></ol>
+    <button class="btn btn-primary" data-install-action>Как установить</button>
+    <button class="section-link" data-install-later>Продолжить в браузере</button>
+  </dialog>
+  <script src="./src/install.js"></script>
 
   <script>
     // Работает и через локальный сервер / PWA хостинг (ES Modules), и при прямом открытии index.html двойным кликом (file://)

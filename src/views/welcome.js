@@ -40,7 +40,8 @@ export function renderWelcome(root, stage) {
         <label>Пароль<input class="ege-input" name="password" type="password" autocomplete="current-password" placeholder="Введите пароль" required></label>
         <p role="alert"></p>
         <button class="btn btn-primary">Войти</button>
-      </form>`;
+      </form>
+      <button class="section-link" data-install-focus>Установить «Фокус»</button>`;
     const form = body.querySelector('form');
     const button = form.querySelector('button');
     form.onsubmit = async event => {

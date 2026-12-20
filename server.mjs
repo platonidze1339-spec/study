@@ -4,7 +4,7 @@ import {extname} from 'node:path';
 import {spawn} from 'node:child_process';
 import {handleStudyRequest} from './supabase/functions/generate/provider.mjs';
 
-const types={'.html':'text/html','.js':'text/javascript','.css':'text/css','.webmanifest':'application/manifest+json','.svg':'image/svg+xml','.md':'text/plain'};
+const types={'.html':'text/html','.js':'text/javascript','.css':'text/css','.webmanifest':'application/manifest+json','.svg':'image/svg+xml','.png':'image/png','.md':'text/plain'};
 const origin='http://localhost:8080';
 let busy=false;
 const server=createServer(async (req,res)=>{
@@ -33,7 +33,7 @@ const server=createServer(async (req,res)=>{
   if(!types[extname(file)])return finish(404);
   try{
     const body=await readFile(new URL('./Phone-PWA'+file,import.meta.url));
-    res.setHeader('Content-Type',types[extname(file)]+'; charset=utf-8');
+    res.setHeader('Content-Type',types[extname(file)]+(extname(file)==='.png' ? '' : '; charset=utf-8'));
     finish(200,body);
   }catch{finish(404)}
 });
