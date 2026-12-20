@@ -11,6 +11,36 @@ validateStudyData(PERSONAL_EMPTY_DATA);
 assert.throws(() => validateStudyData({subjects:[null]}));
 const source = readFileSync(new URL('../src/store/supabase.js', import.meta.url), 'utf8')
   .replace(/^import .*$/gm, '').replaceAll('export function ', 'function ');
+
+async function reportedDevice(navigator, window = {}, hidden = false, legacy = false) {
+  const calls = [];
+  const check = runInNewContext(source + '\ncheckStudyDevice', {
+    navigator, window, document:{hidden}, localStorage:{getItem:()=> 'key',setItem(){}},
+    Blob, AbortSignal, setTimeout,
+    fetch:async (_, options) => {
+      calls.push(JSON.parse(options.body));
+      if (legacy && calls.length === 1) return Response.json({code:'PGRST202'}, {status:404});
+      return Response.json('ok');
+    }
+  });
+  await check({access_token:'test'});
+  return calls;
+}
+const iphone = {userAgent:'Mozilla/5.0 (iPhone; CPU iPhone OS)', standalone:true};
+const landscape = {screen:{width:852,height:393},devicePixelRatio:3};
+const [ios] = await reportedDevice(iphone,landscape);
+assert.equal(ios.launch_mode,'PWA');
+assert.equal(ios.phone_model,'≈ iPhone 14 Pro / 15 / 15 Pro / 16');
+assert.equal((await reportedDevice(iphone,{screen:{width:100,height:200}}))[0].phone_model,null);
+const android = {userAgent:'Android 10; K',userAgentData:{getHighEntropyValues:async()=>({model:'Pixel 9'})}};
+assert.deepEqual(await reportedDevice(android),[{device_key:'key',launch_mode:'Браузер',phone_model:'Pixel 9'}]);
+assert.equal((await reportedDevice(android,{matchMedia:()=>({matches:true})}))[0].launch_mode,'PWA');
+android.userAgentData.getHighEntropyValues = async()=>{ throw Error('unavailable'); };
+assert.equal((await reportedDevice(android))[0].phone_model,null);
+assert.equal((await reportedDevice({userAgent:'(Linux; Android 11; SM-G991B Build/RP1)'}))[0].phone_model,'SM-G991B');
+assert.deepEqual(await reportedDevice(iphone,landscape,true),[{device_key:'key'}]);
+assert.deepEqual((await reportedDevice(iphone,landscape,false,true))[1],{device_key:'key'});
+
 let row, version = 0, race = false, uploads = 0, patch;
 const files = new Map();
 async function fetch(url, {method, body, headers}) {

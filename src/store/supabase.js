@@ -84,15 +84,68 @@ let lastSync = null;
 let accessChanged, readyUser;
 const deviceKeyName = 'study.browser.' + projectUrl;
 
+// Logical screen sizes overlap across generations (https://iosref.com/res).
+// Report only the candidate group, never the screen dimensions.
+function approximateIPhone({width, height}, scale) {
+  const size = Math.min(width,height) + 'x' + Math.max(width,height);
+  const candidates = {
+    '320x568':'5 / 5c / 5s / SE 1',
+    '375x667':'6 / 6s / 7 / 8 / SE 2–3',
+    '414x736':'6 Plus / 6s Plus / 7 Plus / 8 Plus',
+    '375x812':'X / XS / 11 Pro / 12 mini / 13 mini',
+    '414x896':scale === 2 ? 'XR / 11' : scale === 3 ? 'XS Max / 11 Pro Max' : null,
+    '390x844':'12 / 12 Pro / 13 / 13 Pro / 14 / 16e / 17e',
+    '428x926':'12 Pro Max / 13 Pro Max / 14 Plus',
+    '393x852':'14 Pro / 15 / 15 Pro / 16',
+    '430x932':'14 Pro Max / 15 Plus / 15 Pro Max / 16 Plus',
+    '402x874':'16 Pro / 17 / 17 Pro / 18 Pro',
+    '420x912':'Air',
+    '440x956':'16 Pro Max / 17 Pro Max / 18 Pro Max'
+  }[size];
+  return candidates ? '≈ iPhone ' + candidates : null;
+}
+
+let androidModel;
+async function studyPhoneModel() {
+  const ua = navigator.userAgent || '';
+  if (/iPhone/.test(ua)) return approximateIPhone(window.screen, window.devicePixelRatio);
+  if (!/Android/.test(ua)) return null;
+  if (!androidModel) {
+    androidModel = (async () => {
+      try {
+        const hints = await navigator.userAgentData?.getHighEntropyValues?.(['model']);
+        const model = hints?.model?.trim();
+        if (model && model !== 'K') return model;
+      } catch { /* Older browsers may still include the model in the UA. */ }
+      const legacy = ua.match(/;\s*([^;()]+?)\s+Build\//)?.[1]?.trim();
+      return legacy && legacy !== 'K' ? legacy : null;
+    })();
+  }
+  return Promise.race([androidModel, new Promise(resolve => setTimeout(resolve, 300, null))]);
+}
+
 async function checkStudyDevice(session) {
   let key = localStorage.getItem(deviceKeyName);
   if (!key) {
     key = crypto.randomUUID();
     localStorage.setItem(deviceKeyName,key);
   }
+  const path = '/rest/v1/rpc/focus_claim_device';
+  const body = {device_key:key};
+  if (!document.hidden) {
+    const standalone = navigator.standalone === true ||
+      window.matchMedia?.('(display-mode: standalone), (display-mode: minimal-ui), (display-mode: window-controls-overlay)').matches;
+    body.launch_mode = standalone ? 'PWA' : 'Браузер';
+    body.phone_model = await studyPhoneModel();
+  }
   let result;
   try {
-    result = await cloudRequest('/rest/v1/rpc/focus_claim_device', {device_key:key}, session);
+    result = await cloudRequest(path, body, session).catch(error => {
+      // Older installations only accept the original one-argument RPC.
+      if (body.launch_mode && error.status === 404 && error.code === 'PGRST202')
+        return cloudRequest(path, {device_key:key}, session);
+      throw error;
+    });
   } catch (error) {
     // Pages can be updated before the SQL migration. Only tolerate a missing
     // RPC on an installation that has never seen the new endpoint.
