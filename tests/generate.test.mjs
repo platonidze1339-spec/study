@@ -84,9 +84,25 @@ Object.assign(config, {
 globalThis.Deno = {env:{get:name=>config[name]},serve:fn=>{handler=fn;}};
 await import('../supabase/functions/generate/index.ts');
 const providerFetch = globalThis.fetch;
-globalThis.fetch = async (url,options) => url === 'https://example.test/auth/v1/user'
-  ? Response.json({id:options.headers.authorization === 'Bearer test-owner' ? 'owner' : 'other'})
-  : providerFetch(url,options);
+const permissions = new Map([['owner',true],['other',false]]);
+let fault = '';
+globalThis.fetch = async (url,options) => {
+  const token = options.headers.authorization;
+  const id = token === 'Bearer test-owner' ? 'owner' : 'other';
+  if (url === 'https://example.test/auth/v1/user') {
+    if (token === 'Bearer expired') return new Response(null,{status:401});
+    return Response.json({id});
+  }
+  if (url.startsWith('https://example.test/rest/v1/ai_access?')) {
+    assert.equal(options.headers.apikey,'test-public');
+    assert.equal(new URL(url).searchParams.get('user_id'),'eq.'+id);
+    if (fault === 'offline') throw Error('network');
+    if (fault === 'missing') return new Response(null,{status:404});
+    if (fault === 'wrong') return Response.json([{user_id:'owner',enabled:true}]);
+    return Response.json(permissions.has(id) ? [{user_id:id,enabled:permissions.get(id)}] : []);
+  }
+  return providerFetch(url,options);
+};
 const post = (body,authorization) => handler(new Request('https://example.test/functions/v1/generate',{
   method:'POST', headers:authorization ? {authorization} : {}, body:JSON.stringify(body)
 }));
@@ -105,4 +121,20 @@ assert.ok(!('max_completion_tokens' in sent.at(-1)));
 const generated = await post({prompt:'test',model:sol},'Bearer test-owner');
 assert.deepEqual(await generated.json(),{content:sample});
 assert.equal(sent.at(-1).model,sol);
-console.log('PASS Edge handler and owner access');
+delete config.FOCUS_USER_ID;
+permissions.set('other',true);
+const otherPrompt = () => post({prompt:'test',model:sol,user_id:'owner',enabled:true},'Bearer other');
+assert.deepEqual(await (await otherPrompt()).json(),{content:sample});
+const afterGrant = requests;
+permissions.set('other',false);
+assert.equal((await otherPrompt()).status,403);
+permissions.delete('other');
+assert.equal((await otherPrompt()).status,403);
+permissions.set('owner',false);
+assert.equal((await post({action:'models'},'Bearer test-owner')).status,403);
+assert.equal((await post({action:'models'},'Bearer expired')).status,403);
+fault='wrong';
+assert.equal((await otherPrompt()).status,403);
+for (fault of ['offline','missing']) assert.equal((await otherPrompt()).status,503);
+assert.equal(requests,afterGrant);
+console.log('PASS Edge handler, per-account permissions, revocation and failures');

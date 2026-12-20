@@ -12,20 +12,32 @@ async function exercise() {
   try {
     const {store} = await import('./src/store/db.js');
     const {idb} = await import('./src/store/idb.js');
-    for (let i=0; i<100 && !document.querySelector('[data-nav]'); i++) await wait(100);
-    document.querySelector('[data-nav=settings]').click();
-    assert(document.querySelector('#cloud'), 'settings');
-    // Simulate sign-in in demo mode without contacting Supabase or the paid API.
+    const until = async selector => {
+      for (let i=0;i<150 && !document.querySelector(selector);i++) await wait(30);
+      assert(document.querySelector(selector), selector + ' missing: ' + document.body.innerText.slice(0,200));
+      return document.querySelector(selector);
+    };
     const originalFetch = window.fetch;
+    window.WebSocket = undefined;
     const {requestStudyAI} = await import('./src/store/supabase.js');
-    const session = value => window.dispatchEvent(new StorageEvent('storage',{
-      key:'study.session.https://ozqjetdcpgzoeprgsjvg.supabase.co', newValue:JSON.stringify(value)
-    }));
+    let revision = 0;
     const firstId='openai/gpt-6-luna', secondId='openai/gpt-5.6-sol';
     const oldKey='study.ai.model.https://ozqjetdcpgzoeprgsjvg.supabase.co.tester';
     localStorage.setItem(oldKey,'2|discarded');
     let models = [firstId,secondId];
     window.fetch = async (url, options) => {
+      if (String(url).includes('/auth/v1/token?grant_type=password')) {
+        const {email,password} = JSON.parse(options.body);
+        return password === 'test-pass' && email === 'test@example.com' ?
+          Response.json({user:{id:'tester',email},access_token:'browser-test',expires_at:9999999999}) :
+          Response.json({msg:'Invalid login credentials'},{status:400});
+      }
+      if (String(url).includes('/auth/v1/logout')) return new Response(null,{status:204});
+      if (String(url).includes('/rest/v1/study_backups')) {
+        if (options.method === 'POST') revision++;
+        return Response.json(revision ? [{revision}] : []);
+      }
+      if (String(url).endsWith('/rpc/study_patch')) return Response.json(++revision);
       if (!String(url).endsWith('/functions/v1/generate')) return originalFetch(url, options);
       assert(options.headers.Authorization === 'Bearer browser-test', 'AI authorization');
       const body = JSON.parse(options.body);
@@ -36,7 +48,54 @@ async function exercise() {
     const waitForModels = async () => {
       for (let i=0; i<100 && document.querySelector('#study-ai button').disabled; i++) await wait(20);
     };
-    session({user:{id:'tester'},access_token:'browser-test'});
+    const login = await until('#study-login');
+    const checkLayout = () => {
+      const shell = document.querySelector('#app');
+      shell.style.width='375px';
+      for (const theme of ['dark','light']) {
+        document.documentElement.dataset.theme=theme;
+        assert(shell.scrollWidth<=375 && [...shell.querySelectorAll('label,input,button')].every(el=>
+          el.scrollWidth<=el.clientWidth+1 && el.getBoundingClientRect().right<=shell.getBoundingClientRect().right+1),
+          '375px layout '+theme+' '+shell.dataset.welcome);
+      }
+      shell.style.width='';
+    };
+    checkLayout();
+    assert(!document.querySelector('[data-nav]'),'login required');
+    login.elements.email.value='test@example.com';
+    login.elements.password.value='wrong';
+    login.requestSubmit();
+    await until('#study-login [role=alert]:not(:empty)');
+    const previous = await idb.getWorkspace('personal');
+    previous.subjects[2].topics.push({id:'preserved',title:'Тема'});
+    previous.profile.studySubjectId = previous.profile.lastSubjectId = 'history';
+    await idb.saveWorkspace('personal',previous);
+    login.elements.password.value='test-pass';
+    login.requestSubmit();
+    const profile = await until('#study-profile');
+    checkLayout();
+    const checked = profile.querySelectorAll('[type=checkbox]:checked');
+    assert(checked.length===4,'initial subjects');
+    checked.forEach(box=>box.click());
+    profile.querySelector('[data-next]').click();
+    assert(profile.querySelector('[role=alert]').textContent,'subjects required');
+    profile.querySelector('[value=oge]').click();
+    assert(profile.innerText.includes('Математика'),'OGE subjects');
+    for (const i of [0,1,4]) profile.querySelectorAll('[type=checkbox]')[i].click();
+    profile.querySelector('[data-next]').click();
+    profile.querySelector('[data-back]').click();
+    profile.querySelector('[value=ege]').click();
+    assert(!profile.querySelector('[type=checkbox][value="2"]').checked,'uncheck survives exam switch');
+    profile.querySelector('[data-next]').click();
+    checkLayout();
+    profile.elements.studentName.value='Тест';
+    profile.elements.school.value='Школа';
+    profile.elements.grade.value='11Б';
+    profile.requestSubmit();
+    (await until('[data-nav=settings]')).click();
+    assert(store.mode==='personal' && store.workspace.student.grade==='11Б' &&
+      store.getSubjects().length===3 && store.getSubject('informatics'),'personal profile');
+    assert(document.querySelector('#cloud'),'settings');
     await waitForModels();
     assert(selector().value === firstId && !selector().disabled, 'default model');
     assert(localStorage.getItem(oldKey) === null, 'previous preference removed');
@@ -56,8 +115,18 @@ async function exercise() {
     selector().value = firstId;
     selector().dispatchEvent(new Event('change'));
     assert(await requestStudyAI('test',new AbortController().signal) === firstId, 'switch back');
-    session(null);
-    window.fetch = originalFetch;
+    document.querySelector('#cloud [value=logout]').click();
+    const repeat = await until('#study-login');
+    repeat.elements.email.value='test@example.com';
+    repeat.elements.password.value='test-pass';
+    repeat.requestSubmit();
+    (await until('[data-nav=settings]')).click();
+    assert(store.workspace.student.name==='Тест','repeat login');
+    assert(!store.getSubject('history') && !store.state.profile.studySubjectId &&
+      store.state.profile.lastSubjectId==='russian','removed selection');
+    document.querySelector('[data-restore-subject]').click();
+    await idb.flush();
+    assert(store.getSubject('history').topics[0].id==='preserved','restore hidden plan');
     const toggle = document.querySelector('#toggle-sync-strip');
     assert(!toggle.checked && document.querySelector('.sync-strip').hidden,'quiet status by default');
     toggle.click();
@@ -131,6 +200,7 @@ async function exercise() {
     const raw = await store.exportFullBackupJson();
     assert(JSON.parse(raw).media.img1.endsWith('eHl6'), 'image export');
     await store.resetCurrentWorkspace();
+    assert(store.workspace.student.name==='Тест','course reset keeps student');
     await store.importFullBackupJson(raw);
     assert(store.state.profile.dailyGoalMinutes === 155, 'restore');
     const ids = [];
@@ -221,6 +291,7 @@ const server = createServer((req,res) => {
   if (req.url === '/test') {
     body = body.toString().replace('</body>', '<script type="module">(' + exercise.toString() + ')()</script></body>');
   }
+  res.setHeader('Content-Security-Policy',"connect-src 'self'");
   res.setHeader('content-type', types[extname(file)] || 'application/octet-stream');
   res.end(body);
 });

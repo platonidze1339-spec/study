@@ -76,6 +76,7 @@ $moduleOrder = @(
   'src\views\mocks.js',
   'src\views\schedule.js',
   'src\views\settings.js',
+  'src\views\welcome.js',
   'src\app.js'
 )
 

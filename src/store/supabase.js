@@ -81,6 +81,40 @@ const cloudMeta = 'study.base.' + projectUrl;
 let localStore, timerCloud, liveSocket, cloudBusy = false, cloudPending = false;
 let cloudStatus = '', cloudConflict = null, cloudPanel = null;
 let lastSync = null;
+let accessChanged, readyUser;
+
+export function accountStage() {
+  if (!cloudSession) return 'login';
+  return readyUser === cloudSession.user.id ? 'ready' : 'loading';
+}
+
+export function signInStudy(email, password) {
+  return (async () => {
+    if (localStore.idbFallbackActive) throw Error('Для входа нужен доступ к хранилищу браузера.');
+    const data = await cloudRequest('/auth/v1/token?grant_type=password', {email,password});
+    if (!data.access_token || !data.user?.id) throw Error('Не удалось подтвердить вход.');
+    const saved = await idb.getMeta(cloudMeta);
+    if (saved && saved.user !== data.user.id) {
+      throw Error('На устройстве сохранены данные другого аккаунта. Откройте отдельный профиль браузера.');
+    }
+    if (!await localStore.setAppMode('personal')) throw Error('Не удалось открыть личные данные.');
+    saveSession(data);
+  })();
+}
+
+export function signOutStudy() {
+  const session = cloudSession;
+  saveSession(null);
+  if (session) return cloudRequest('/auth/v1/logout?scope=local', {}, session).catch(() => {
+    showToast('Выход выполнен только на этом устройстве');
+  });
+}
+
+function markCloudReady() {
+  if (accountStage() !== 'loading') return;
+  readyUser = cloudSession.user.id;
+  accessChanged?.();
+}
 
 function cloudReport(message) {
   cloudStatus = message;
@@ -107,17 +141,34 @@ function saveSession(data) {
   liveSocket?.close();
   liveSocket = null;
   cloudConflict = null;
-  cloudSession = data;
+  const previous = cloudSession?.user.id;
   if (data) localStorage.setItem(cloudKey, JSON.stringify(data));
   else localStorage.removeItem(cloudKey);
+  cloudSession = data;
+  if (previous !== data?.user.id) {
+    readyUser = null;
+    accessChanged?.();
+  }
   cloudReport('');
   scheduleCloud(0);
 }
 
-export function startCloud(store) {
+export function startCloud(store, onAccess) {
+  accessChanged = onAccess;
+  return initializeCloud(store);
+}
+
+async function initializeCloud(store) {
   localStore = store;
   if (!projectUrl || !publishableKey.startsWith('sb_publishable_') || store.idbFallbackActive) return;
   try { cloudSession = JSON.parse(localStorage.getItem(cloudKey)); } catch {}
+  if (!cloudSession?.user?.id || !cloudSession.access_token) cloudSession = null;
+  if (cloudSession) {
+    const saved = await idb.getMeta(cloudMeta);
+    if (saved?.user === cloudSession.user.id) readyUser = saved.user;
+    else if (saved) cloudSession = null;
+    else await store.setAppMode('personal');
+  }
   store.onLocalCommit = () => {
     cloudReport(cloudSession && store.mode === 'personal' ? (navigator.onLine ? 'Ожидает синхронизации' : 'Офлайн') : '');
     scheduleCloud();
@@ -126,7 +177,11 @@ export function startCloud(store) {
     window.addEventListener(event, () => scheduleCloud(100));
   }
   window.addEventListener('storage', e => {
-    if (e.key !== cloudKey) return;
+    if (e.key !== cloudKey && e.key !== null) return;
+    if (JSON.parse(e.newValue)?.user?.id !== cloudSession?.user.id) {
+      location.reload();
+      return;
+    }
     lastSync = null;
     liveSocket?.close();
     cloudSession = JSON.parse(e.newValue);
@@ -234,6 +289,7 @@ async function syncWorkspace(choice) {
     if (action === 'idle') {
       lastSync = {user, revision, localRevision, change};
       cloudConflict = null;
+      markCloudReady();
       return cloudReport('Синхронизировано');
     }
 
@@ -306,12 +362,13 @@ async function syncWorkspace(choice) {
     const syncedRevision = idb.versions.get('personal');
     const syncedMedia = action === 'pull' && remote.backupFormat !== cloudFormat ? null : media;
     await idb.setMeta(cloudMeta, {user, revision:next, key:workspaceKey(workspace), media:syncedMedia});
+    if (active()) markCloudReady();
     if (active() && syncedMedia) lastSync = {user, revision:next, localRevision:syncedRevision, change};
     if (active()) cloudReport('Синхронизировано');
     else scheduleCloud();
   } catch (error) {
     if (!active()) return;
-    if (error.status === 401 || error.code === 'refresh_token_not_found' || error.code === 'refresh_token_already_used') {
+    if (error.status === 401 || ['refresh_token_not_found','refresh_token_already_used','session_not_found','session_expired','invalid_grant'].includes(error.code)) {
       saveSession(null);
       return cloudReport('Войдите снова');
     }
@@ -326,7 +383,8 @@ async function syncWorkspace(choice) {
 export function mountSupabase(root, store, onSessionChange) {
   let lastSession = cloudSession;
   onSessionChange?.();
-  root.innerHTML = '<h2 class="section-title">Синхронизация · Supabase</h2>' +
+  const loading = accountStage() === 'loading';
+  root.innerHTML = (loading ? '' : '<h2 class="section-title">Синхронизация · Supabase</h2>') +
     '<p role="status" style="font-size:14px;margin:12px 0 4px;overflow-wrap:anywhere"></p>' +
     '<p class="cloud-detail" style="font-size:14px;margin:0 0 12px;overflow-wrap:anywhere"></p>' +
     '<form style="display:grid;gap:10px"></form>';
@@ -350,25 +408,24 @@ export function mountSupabase(root, store, onSessionChange) {
     }
     const personal = store.mode === 'personal';
     const button = (action, label) => '<button class="btn btn-soft" value="' + action + '">' + label + '</button>';
-    const text = cloudStatus || (cloudSession && personal ? 'Синхронизация включена' : '');
+    const text = cloudStatus || (loading ? 'Проверяем сохранённые данные…' : cloudSession && personal ? 'Синхронизация включена' : '');
     const detail = root.querySelector('.cloud-detail');
     const info = [cloudSession?.user.email,
       personal ? 'После входа личные данные и изображения синхронизируются автоматически. Выход оставляет данные на устройстве.' :
         'Для синхронизации выключите тестовый режим.'].filter(Boolean).join(' · ');
     if (status.textContent !== text) status.textContent = text;
-    if (detail.textContent !== info) detail.textContent = info;
+    if (loading) detail.textContent = cloudSession?.user.email || '';
+    else if (detail.textContent !== info) detail.textContent = info;
     const key = [personal, cloudSession?.user.id, Boolean(cloudConflict), Boolean(cloudConflict?.revision)].join('/');
     if (formKey === key) return;
     formKey = key;
     if (!cloudSession || history.dataset.owner !== cloudSession.user.id) history.replaceChildren();
     history.dataset.owner = cloudSession?.user.id || '';
-    form.innerHTML = cloudSession ?
+    form.innerHTML = !cloudSession ? '' :
       (personal ? (cloudConflict ? button('push', 'Оставить данные устройства') +
         (cloudConflict.revision ? button('pull', 'Загрузить из облака') : '') :
-        button('sync', 'Проверить обновления') + button('history', 'История версий')) : '') + button('logout', 'Выйти') :
-      (personal ? '<input class="ege-input" name="email" placeholder="Электронная почта" type="email" autocomplete="username" required>' +
-        '<input class="ege-input" name="password" placeholder="Пароль" type="password" autocomplete="current-password" required>' +
-        button('login', 'Войти и включить синхронизацию') + button('signup', 'Зарегистрироваться') : '');
+        loading ? button('sync', 'Проверить ещё раз') :
+        button('sync', 'Проверить обновления') + button('history', 'История версий')) : '') + button('logout', 'Выйти');
   }
   const history = document.createElement('div');
   root.append(history);
@@ -400,20 +457,14 @@ export function mountSupabase(root, store, onSessionChange) {
   cloudPanel = draw;
   form.onsubmit = async event => {
     event.preventDefault();
-    const action = event.submitter?.value || 'login';
-    const credentials = Object.fromEntries(new FormData(form));
+    const action = event.submitter?.value || 'sync';
     form.querySelectorAll('button').forEach(b => b.disabled = true);
     status.textContent = 'Подождите…';
     try {
       const session = cloudSession;
-      if (!session) {
-        const path = action === 'signup' ? 'signup' : 'token?grant_type=password';
-        const data = await cloudRequest('/auth/v1/' + path, credentials);
-        if (!data.access_token) return cloudReport('Подтвердите почту и войдите');
-        saveSession(data);
-      } else if (action === 'logout') {
-        saveSession(null);
-        await cloudRequest('/auth/v1/logout?scope=local', {}, session);
+      if (!session) return;
+      if (action === 'logout') {
+        await signOutStudy();
       } else if (action === 'history') {
         if (history.childNodes.length) history.replaceChildren();
         else await showHistory(session);
@@ -489,4 +540,3 @@ async function sendStudyRequest(body, signal) {
     'Откройте приложение через «Запустить с ИИ.cmd».' : 'Проверьте вход в аккаунт и публикацию функции generate.'));
   return data;
 }
-

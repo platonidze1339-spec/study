@@ -10,21 +10,28 @@
 
 ## Установленная PWA и GitHub Pages
 
-В [секретах проекта Supabase](https://supabase.com/dashboard/project/ozqjetdcpgzoeprgsjvg/functions/secrets) для генерации нужны две записи.
+### Первичная настройка доступа в Supabase
 
-| Имя | Значение |
-| --- | --- |
-| `FOCUS_USER_ID` | UUID владельца из Authentication → Users |
-| `FOCUS_PROXYAPI_KEY` | Действующий ключ ProxyAPI |
+1. Откройте [SQL Editor](https://supabase.com/dashboard/project/ozqjetdcpgzoeprgsjvg/sql/new), вставьте весь файл [supabase/ai_access.sql](supabase/ai_access.sql) и нажмите Run. Для нового проекта сначала выполните [настройку данных](supabase/README.md). Повторный запуск ai_access.sql сохранит разрешения.
+2. В [Table Editor](https://supabase.com/dashboard/project/ozqjetdcpgzoeprgsjvg/editor) откройте public → ai_access. Найдите свою почту и установите `enabled` в `true`. Проверьте, что значение сохранилось. Сделайте это до обновления функции. Изначально все разрешения выключены, включая ваше.
+3. В [Edge Functions → Secrets](https://supabase.com/dashboard/project/ozqjetdcpgzoeprgsjvg/functions/secrets) проверьте наличие `FOCUS_PROXYAPI_KEY`. Не вставляйте ключ в код или SQL. Оставьте старый `FOCUS_USER_ID` до проверки новой функции. После перехода он игнорируется.
+4. В [Edge Functions](https://supabase.com/dashboard/project/ozqjetdcpgzoeprgsjvg/functions) откройте generate → Code. Сохраните копию старого кода. Замените содержимое index.ts целиком текстом готового файла `update/v0022/generate-dashboard.ts` из локального пакета и нажмите Deploy updates. Если функции ещё нет, создайте её через редактор под именем generate. Файл пакета объединяет index.ts и provider.mjs версии v0022. Для более поздних версий используйте актуальные исходники и команду ниже.
+5. В приложении откройте «Настройки → Модель ИИ → Обновить». Проверьте каталог с включённым доступом, выключите галочку и повторите проверку. Должно появиться сообщение об отключённом ИИ. Верните нужное значение. Запрашивать платную генерацию для проверки не требуется.
 
-Функция generate проверяет токен в Supabase Auth и сверяет UUID владельца перед выдачей каталога и генерацией. Не добавляйте ключ в исходники или GitHub. Для публикации запустите PowerShell в корне проекта. Если уже вошли в CLI, пропустите login.
+### Управление аккаунтами
+
+Новые записи из Authentication → Users автоматически попадают в ai_access с `enabled = false`. Меняйте только enabled. Для разрешения выберите true, для запрета false. Привязка идёт по UUID. Изменение почты сохраняет выбор, удаление аккаунта удаляет строку. Функция проверяет токен в Auth и читает разрешение пользователя через Data API с RLS при каждом запросе, включая список моделей. Выключение доступа не отменяет начатые запросы. Все разрешённые аккаунты расходуют общий баланс ProxyAPI. Копирование промптов и импорт JSON доступны независимо от галочки. Локальный сервер на localhost:8080 использует свой ключ и работает отдельно.
+
+### Публикация через CLI вместо редактора
+
+Выполните из корня проекта после шагов 1–3. Если уже вошли в CLI, пропустите login. Встроенная проверка токена в generate обязательна при использовании `--no-verify-jwt`.
 
 ```powershell
 npx.cmd supabase@2 login
 npx.cmd supabase@2 functions deploy generate --project-ref ozqjetdcpgzoeprgsjvg --no-verify-jwt --use-api
 ```
 
-Затем опубликуйте PWA на прежнем адресе через GitHub Pages и примените обновление приложения. Войдите под аккаунтом владельца. Для смены ключа достаточно обновить секрет в Supabase. Повторный запуск setup.sql не требуется.
+После публикации выполните шаг 5. Обновление GitHub Pages само по себе не развёртывает Edge Functions.
 
 ## Выбор модели
 

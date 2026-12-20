@@ -6,8 +6,10 @@ import { openAddSubjectModal } from './home.js';
 
 export function renderSettingsView(container) {
   const subjects = store.getSubjects();
+  const hiddenSubjects = store.state.hiddenSubjects || [];
   const profile = store.state.profile;
   const isDemo = store.mode === 'demo';
+  const student = !isDemo && store.workspace.student;
 
   container.innerHTML = `
     <div class="page-container">
@@ -16,6 +18,10 @@ export function renderSettingsView(container) {
         <h1 class="large-title">Настройки</h1>
       </header>
 
+      ${student ? `<section class="card" style="overflow-wrap:anywhere;margin-bottom:12px">
+        <h2 class="section-title">${escapeHtml(student.name)}</h2>
+        <p class="study-muted">${escapeHtml(student.school)} · ${escapeHtml(student.grade)} класс</p>
+      </section>` : ''}
       <div class="card flow-row theme-select">
         <label for="appearance"><strong>Оформление</strong></label>
         <select id="appearance" class="ege-input scope-select">
@@ -157,6 +163,14 @@ export function renderSettingsView(container) {
           .join('')}
       </div>
 
+      ${hiddenSubjects.length ? `<details class="card" style="margin-bottom:20px">
+        <summary>Скрытые предметы (${hiddenSubjects.length})</summary>
+        ${hiddenSubjects.map((subject,index)=>`<div class="flow-row" style="justify-content:space-between;margin-top:12px">
+          <span>${escapeHtml(subject.name)}</span>
+          <button class="btn btn-soft btn-sm" data-restore-subject="${index}">Вернуть</button>
+        </div>`).join('')}
+      </details>` : ''}
+
       <!-- Goals & Exam Countdown -->
       <div class="section-header">
         <h2 class="section-title">Цели и фокус</h2>
@@ -257,6 +271,15 @@ export function renderSettingsView(container) {
   };
 
   container.querySelector('#set-add-subj').onclick = () => openAddSubjectModal();
+
+  container.querySelectorAll('[data-restore-subject]').forEach(button => {
+    button.onclick = () => {
+      const [subject] = hiddenSubjects.splice(Number(button.dataset.restoreSubject), 1);
+      subjects.push(subject);
+      if (!hiddenSubjects.length) delete store.state.hiddenSubjects;
+      store.save(false, true);
+    };
+  });
 
   container.querySelectorAll('[data-oge-target]').forEach(select=>select.onchange=()=>{
     store.getSubject(select.dataset.ogeTarget).targetScore=Number(select.value);

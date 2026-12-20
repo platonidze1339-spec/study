@@ -1245,6 +1245,7 @@ class StudyStore {
       this.mode === 'personal' ? PERSONAL_EMPTY_DATA : DEMO_DATA);
     if (this.isOge) workspace.oge = this.createOgeWorkspace(PERSONAL_EMPTY_DATA.subjects);
     else if (this.workspace.oge) workspace.oge = this.workspace.oge;
+    if (this.workspace.student) workspace.student = structuredClone(this.workspace.student);
     await this.replaceWorkspace({workspace}, 'Перед сбросом режима');
   }
 }

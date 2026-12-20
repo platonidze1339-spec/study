@@ -9,7 +9,8 @@ import { renderScheduleView } from './views/schedule.js';
 import { renderSettingsView } from './views/settings.js';
 import { watchNoteViewport } from './views/noteViewport.js';
 
-import { startCloud } from './store/supabase.js';
+import { startCloud, accountStage } from './store/supabase.js';
+import { renderWelcome } from './views/welcome.js';
 
 class FocusStudyApp {
   constructor() {
@@ -41,11 +42,14 @@ class FocusStudyApp {
     store.onStatus = () => this.updateStatus();
     document.getElementById('retry-save').onclick = () => store.commitToIndexedDb();
     document.getElementById('rescue-json').onclick = () => store.downloadBackup().catch(e => showToast(e.message));
-    startCloud(store);
+    this.registerServiceWorker();
+    await startCloud(store, () => {
+      this.route.tab = 'home';
+      this.render();
+    });
     this.route.subjectId =
       store.state.profile.lastSubjectId || store.getSubjects()[0]?.id || 'russian';
     store.subscribe((_, background) => this.render(background));
-    this.registerServiceWorker();
     this.render();
   }
 
@@ -257,6 +261,23 @@ class FocusStudyApp {
   }
 
   render(background = false) {
+    let stage = accountStage();
+    if (stage === 'ready' && store.mode === 'personal' && !store.workspace.student?.name) stage = 'profile';
+    if (stage !== 'ready') {
+      if (this.root.dataset.welcome === stage && !background) return;
+      clearInterval(this.timer.intervalId);
+      this.timer.active = false;
+      this.islandRoot.replaceChildren();
+      document.getElementById('modal-root').replaceChildren();
+      this.root.dataset.welcome = stage;
+      renderWelcome(this.root, stage);
+      return;
+    }
+    if (this.root.dataset.welcome) {
+      delete this.root.dataset.welcome;
+      this.route.subjectId = store.state.profile.lastSubjectId || store.getSubjects()[0]?.id;
+      window.scrollTo(0,0);
+    }
     const previousY = window.scrollY;
     const activeTab = this.route.tab === 'review' ? 'home' : this.route.tab;
     const navApi = {
