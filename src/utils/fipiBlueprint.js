@@ -1,3 +1,5 @@
+import { examContext, ogeBlueprint } from './oge.js';
+
 // Официальные структуры КИМ, блоки кодификатора ФИПИ и генераторы промптов ЕГЭ
 
 const RUSSIAN_BLUEPRINT = {
@@ -769,6 +771,7 @@ export const FIPI_SUBJECT_CATALOG = {
  * Если пользователь добавил нестандартный предмет, строит адаптивный шаблон ФИПИ на основе его плана.
  */
 export function getFipiBlueprintForSubject(subject) {
+  if (subject?.examLabel==='ОГЭ') return ogeBlueprint(subject);
   if (!subject) return RUSSIAN_BLUEPRINT;
   if (FIPI_SUBJECT_CATALOG[subject.id]) return FIPI_SUBJECT_CATALOG[subject.id];
 
@@ -834,8 +837,7 @@ export function resolveVariantTasks(blueprint, selectedBlockIds = [], partScope 
 
   const filterByPart = (tasks) =>
     tasks.filter((t) => {
-      if (partScope === 'part1') return t.part === 1;
-      if (partScope === 'part2') return t.part === 2;
+      if (partScope.startsWith('part')) return partScope === 'part'+t.part;
       return true;
     });
 
@@ -941,13 +943,37 @@ ${sampleHeaderJson}
    { "id": "q4", "egeNumber": "2", "type": "sequence", "points": 1, "prompt": "Расположите в последовательности...", "items": ["1) ...", "2) ...", "3) ..."], "correctSequence": ["3", "1", "2"], "explanation": "Даты / логика порядка" }
 5) Один верный ответ из списка:
    { "id": "q5", "egeNumber": "1", "type": "single", "points": 1, "prompt": "...", "options": ["...", "..."], "correctIndex": 1, "explanation": "..." }
-6) Развёрнутый ответ Части 2 с самопроверкой по эталонным критериям ФИПИ:
-   { "id": "q6", "egeNumber": "24", "type": "self_check", "points": 4, "passage": "Опционально: текст источника", "prompt": "Полное условие задания Части 2...", "rubric": ["Эталонный ответ / ключ...", "Критерий ФИПИ на макс. балл...", "Условия снижения баллов..."], "explanation": "Методический комментарий эксперта ЕГЭ" }`;
+6) Развёрнутый ответ с самопроверкой по эталонным критериям ФИПИ:
+   { "id": "q6", "egeNumber": "24", "type": "self_check", "points": 4, "passage": "Опционально: текст источника", "prompt": "Полное условие задания...", "rubric": ["Эталонный ответ / ключ...", "Критерий ФИПИ на макс. балл...", "Условия снижения баллов..."], "explanation": "Методический комментарий эксперта" }`;
 }
 
 /**
  * Строит промпт для генерации пробника ЕГЭ по ФИПИ (полноценного КИМ или по выбранным блокам).
  */
+function buildOgePrompt(subject,plan,options,tasks,blocks,kind) {
+  const drill=kind==='number_drill';
+  const full=kind==='full_mock';
+  const count=drill ? Math.max(2,Math.min(50,Math.round(Number(options.count)||10))) : tasks.length;
+  const level={basic:'Базовая',hard:'Повышенная'}[options.difficulty] || 'Уровень ОГЭ';
+  const header={
+    id:'oge-'+plan.key+'-'+Date.now(),subjectId:subject.id,topicId:'__fipi__',examLabel:'ОГЭ',
+    fipiKind:kind,fipiBlocks:blocks.map(b=>b.title),tags:['ОГЭ','ФИПИ'],
+    title:(drill?'ОГЭ № '+tasks[0].num:full?'Пробник ОГЭ':'ОГЭ по блокам')+' · '+subject.name,
+    ...(drill?{targetEgeNumber:String(tasks[0].num)}:{}),questions:[]
+  };
+  return `Подготовка к ${examContext(subject)} Предмет «${subject.name}».
+Составь ${drill?'тренировку одного номера с разными условиями':full?'полный тренировочный вариант':'тренировку по выбранным блокам'}.
+Сложность — ${level}. Блоки — ${header.fipiBlocks.join(', ')}.
+${options.customWishes ? 'Пожелания ученика — '+options.customWishes : ''}
+Заполни questions. Ровно ${count} разных заданий, id от q1 до q${count}. ${drill?'Каждый раз используй один и тот же номер.':'Строго по одному заданию в указанном порядке.'}
+Поле egeNumber означает номер ОГЭ. Сохрани ключи, типы и первичные баллы.
+${tasks.map(t=>`ОГЭ № ${t.num} · ${plan.parts[t.part-1]} · ${t.title} · egeNumber: "${t.num}", type: "${t.type}", points: ${t.points}`).join('\n')}
+${plan.note || ''}
+Применяй указания только к запрошенным номерам. Дай все исходные данные в passage каждого задания. Вместо отсутствующего аудио, фото, карты или файла дай расшифровку, описание или таблицу для самостоятельного решения. Эксперименты замени анализом готовых наблюдений. Не требуй реального опыта.
+Для self_check приведи эталон и разбивку баллов в rubric. Проверь ответы и дай разбор в explanation. Не раскрывай ответы в условии.
+${renderJsonSchemaHint(JSON.stringify(header))}`;
+}
+
 export function buildFipiVariantPrompt(subject, options = {}) {
   const blueprint = getFipiBlueprintForSubject(subject);
   const allBlockIds = blueprint.blocks.map((b) => b.id);
@@ -973,6 +999,7 @@ export function buildFipiVariantPrompt(subject, options = {}) {
         : '';
 
   const fipiKind = isFullExam ? 'full_mock' : 'block_mock';
+  if (blueprint.parts) return buildOgePrompt(subject,blueprint,options,targetTasks,chosenBlocks,fipiKind);
   const variantTitle = isFullBlocks
     ? `Пробник ЕГЭ ФИПИ · ${blueprint.examName}${partLabel}`
     : `Пробник ФИПИ по блокам (${chosenBlocks.map((b) => b.code).join(', ')}) · ${blueprint.examName}${partLabel}`;
@@ -996,6 +1023,7 @@ export function buildFipiVariantPrompt(subject, options = {}) {
   "id": "fipi-${blueprint.key}-${Math.floor(1000 + Math.random() * 9000)}",
   "subjectId": "${subject.id}",
   "topicId": "__fipi__",
+  "examLabel": "ЕГЭ",
   "fipiKind": "${fipiKind}",
   "fipiBlocks": ${JSON.stringify(chosenBlocks.map((b) => b.title))},
   "title": ${JSON.stringify(variantTitle)},
@@ -1074,6 +1102,7 @@ export function buildFipiSingleNumberPrompt(subject, options = {}) {
       ? chosenBlocks.map((b) => `  - ${b.title}`).join('\n')
       : '  - Все темы и подблоки кодификатора ФИПИ для данного номера';
 
+  if (blueprint.parts) return buildOgePrompt(subject,blueprint,options,[taskSpec],chosenBlocks,'number_drill');
   const drillTitle = isFilteredBlocks
     ? `ЕГЭ № ${taskSpec.num} (${count} шт.) · ${chosenBlocks.map((b) => b.title.replace(/^.*?·\s*/, '')).join(', ').slice(0, 58)}`
     : `Отработка ЕГЭ № ${taskSpec.num} · ${taskSpec.title} (${count} зад.)`;
@@ -1084,6 +1113,7 @@ export function buildFipiSingleNumberPrompt(subject, options = {}) {
   "id": "drill-${blueprint.key}-n${taskSpec.num}-${Math.floor(1000 + Math.random() * 9000)}",
   "subjectId": "${subject.id}",
   "topicId": "__fipi__",
+  "examLabel": "ЕГЭ",
   "fipiKind": "number_drill",
   "targetEgeNumber": "${taskSpec.num}",
   "fipiBlocks": ${JSON.stringify(chosenBlocks.map((b) => b.title))},

@@ -1,9 +1,31 @@
 export const base = 'https://api.proxyapi.ru/v1';
 const preferredModel = 'openai/gpt-6-luna';
+const deepSeekFlash = 'deepseek/deepseek-v4.1-flash-1214';
 let catalog = null;
+
+async function explainForbidden(response, model) {
+  // Never forward raw diagnostic text, which can include private request data.
+  const body = await response.json().catch(() => null);
+  const detail = typeof body?.detail === 'string' ? body.detail.trim() : '';
+  const target = model || 'каталог моделей';
+  if (model && /^model not allowed\b/i.test(detail)) {
+    return {error:'ProxyAPI (403) · Ключу не разрешена ' + model + '. Проверьте «Ключи API → Доступные модели».'};
+  }
+  if (/^ip address not allowed\b/i.test(detail)) {
+    return {error:'ProxyAPI (403) · IP сервера не разрешён. Проверьте список IP в настройках ключа.'};
+  }
+  if (/^endpoint not allowed\b/i.test(detail)) {
+    return {error:'ProxyAPI (403) · Ключу не разрешён запрос ' + (model ? '/v1/chat/completions' : '/v1/models') + '.'};
+  }
+  if (body?.error?.message && !detail) {
+    return {error:'Сервис модели отклонил запрос (403) · ' + target + '. Проверьте журнал запросов ProxyAPI.'};
+  }
+  return {error:'Запрос через ProxyAPI отклонён (403) · ' + target + '. Проверьте журнал запросов и ограничения ключа.'};
+}
 
 function studyModelId(id, key) {
   if (typeof id !== 'string' || id.length > 160 || id.includes(key)) return null;
+  if (id === deepSeekFlash || id === deepSeekFlash.split('/')[1]) return deepSeekFlash;
   const match = /^(?:openai\/)?gpt-(\d+)(?:\.(\d+))?(?:-[a-z0-9._-]+)?$/.exec(id);
   if (!match) return null;
   const major = Number(match[1]), minor = Number(match[2] || 0);
@@ -18,7 +40,8 @@ async function listModels(key, signal, refresh) {
       headers:{Authorization:'Bearer ' + key}, redirect:'error', cache:'no-store',
       signal:AbortSignal.any([signal, AbortSignal.timeout(10000)])
     });
-    if (!response.ok) return {error:response.status === 401 || response.status === 403 ?
+    if (response.status === 403) return explainForbidden(response);
+    if (!response.ok) return {error:response.status === 401 ?
       'Проверьте ключ ProxyAPI и доступ к каталогу.' : 'Каталог ProxyAPI недоступен (HTTP ' + response.status + ').'};
     const payload = await response.json();
     const rows = Array.isArray(payload) ? payload : payload?.data;
@@ -41,7 +64,7 @@ export async function handleStudyRequest(body, env, signal) {
   const data = await listModels(key, signal, listing);
   if (listing || data.error) return data;
   const model = body?.model === undefined ? data.defaultModel : body.model;
-  if (!data.models.includes(model)) return {error:'Модель недоступна. Выберите GPT в настройках.'};
+  if (!data.models.includes(model)) return {error:'Модель недоступна. Выберите другую модель в настройках.'};
   return generate(body?.prompt, key, model, signal, body?.image);
 }
 
@@ -56,16 +79,17 @@ async function generate(prompt, key, model, signal, image) {
       method:'POST', redirect:'error', signal:AbortSignal.any([signal,AbortSignal.timeout(240000)]),
       headers:{'Content-Type':'application/json',Authorization:'Bearer '+key},
       body:JSON.stringify({model,messages:[
-        {role:'system',content:'Ты методист ЕГЭ. Создавай учебные материалы на русском языке. Проверь ответы. Отвечай только валидным JSON, экранируй LaTeX.'},
+        {role:'system',content:'Ты школьный методист. Следуй указанным в запросе экзамену, классу и формату заданий. Создавай учебные материалы на русском языке. Проверь ответы. Отвечай только валидным JSON, экранируй LaTeX.'},
         {role:'user',content:contentParts}
-      ],max_completion_tokens:16384})
+      ],...(model === deepSeekFlash ? {max_tokens:16384} : {max_completion_tokens:16384})})
     });
+    if (response.status===403) return explainForbidden(response, model);
     if (response.status===404) {
       catalog = null;
       return {error:'ProxyAPI не нашёл модель или путь Chat Completions (404). Обновите список в настройках.'};
     }
     if (!response.ok) return {error:({
-      401:'Провайдер отклонил ключ.',403:'Нет доступа к модели.',402:'Проверьте баланс API.',
+      401:'Провайдер отклонил ключ.',402:'Проверьте баланс API.',
       429:'Лимит запросов исчерпан. Попробуйте позже.',400:'Проверьте модель и параметры API.',
     })[response.status] || 'Ошибка API '+response.status};
     const choice=(await response.json()).choices?.[0];

@@ -75,7 +75,7 @@ export function saveTestDraft(store, test, subjectId, mode, progress) {
   const state = store.state;
   const id = draftId(subjectId,test.id,mode);
   // Random and mistake sets cannot be reconstructed from their test ID alone.
-  const session = test.isReviewBlitz || test.isMistakeDrill ? test : undefined;
+  const session = test.isReviewBlitz || test.isMistakeDrill || test.isModuleFinal ? test : undefined;
   const item = {id, testId:test.id, subjectId, topicId:test.topicId ?? null, title:test.title,
     fipi:store.isFipiTest(test), mode, ...structuredClone(progress), updatedAt:new Date().toISOString()};
   if (session) item.session = session;

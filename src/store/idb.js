@@ -185,9 +185,9 @@ class IndexedDbEngine {
             const createdAt = new Date(Math.max(now, rows.length ? Date.parse(rows[0].createdAt) + 1 : 0)).toISOString();
             snapshots.add({
               id, mode, reason, revision, createdAt, payload,
-              subjectsCount: payload.subjects?.length || 0,
-              notesCount: Object.keys(payload.notesByTopic || {}).length,
-              mocksCount: payload.mockExams?.length || 0
+              subjectsCount: (payload.subjects?.length || 0) + (payload.oge?.subjects?.length || 0),
+              notesCount: Object.keys(payload.notesByTopic || {}).length + Object.keys(payload.oge?.notesByTopic || {}).length,
+              mocksCount: (payload.mockExams?.length || 0) + (payload.oge?.mockExams?.length || 0)
             });
           }
           const keep = MAX_SNAPSHOTS_PER_MODE - (id ? 1 : 0);

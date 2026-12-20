@@ -43,14 +43,15 @@ async function fetch(url, {method, body, headers}) {
 }
 function device(meta = {}) {
   const images = new Map();
-  const store = {mode:'personal',state:structuredClone(PERSONAL_EMPTY_DATA),editing:()=>false,
+  const store = {mode:'personal',workspace:structuredClone(PERSONAL_EMPTY_DATA),editing:()=>false,
+    get state(){return this.workspace.activeExam==='oge'?this.workspace.oge:this.workspace;},
     scrolling:()=>false, reads:0, restores:0, reports:0,
     onStatus:()=>{store.reports++;},
     getImage:async id => images.get(id), images,
     restoreCloudBackup: async copy => {
       store.restores++;
       for (const [k,v] of Object.entries(copy.media)) images.set(k,v);
-      store.state = copy.workspace;
+      store.workspace = copy.workspace;
     },
     refreshTab:()=>{store.stale=true;}};
   const context = {
@@ -189,3 +190,15 @@ mobile.versions.set('personal','local2');
 await mobile.sync();
 assert.equal(row.payload.workspace.profile.goal,'edited');
 console.log('PASS: idle polls, identical revisions, deferred mobile refresh and subsequent edits');
+
+mobile.store.workspace.oge=realStore.createOgeWorkspace(PERSONAL_EMPTY_DATA.subjects);
+mobile.store.workspace.activeExam='oge';
+mobile.store.state.profile.dailyGoalMinutes=45;
+mobile.versions.set('personal','local3');
+await mobile.sync();
+const other=device();
+await other.sync();
+assert.equal(other.store.state.profile.examLabel,'ОГЭ');
+assert.equal(other.store.state.profile.dailyGoalMinutes,45);
+assert.equal(other.store.workspace.profile.goal,'edited');
+console.log('PASS: sync keeps both exams and the active choice');

@@ -1,5 +1,5 @@
 import { store } from '../store/db.js';
-import { escapeHtml, showToast } from '../utils/helpers.js';
+import { escapeHtml, ICONS, showToast } from '../utils/helpers.js';
 import { cardIntervals, gradeCard, reviewCards, weakTopics, draftTest } from '../utils/practice.js';
 import { renderRichTextWithMath } from '../utils/math.js';
 import { renderActiveTestRunner, bindClearMistakes, warmupTest } from './tests.js';
@@ -49,6 +49,7 @@ export function renderReviewView(root, nav, options = {}) {
   const blitz = store.buildClosedTopicsBlitzTest(scope,7);
   const later = entries.find(e=>!e.due);
   root.innerHTML=`<div class="page-container review-page">
+    <button class="btn btn-soft btn-sm" data-nav="home">${ICONS.chevronLeft}Главная</button>
     <header class="flow-row large-header">
       <h1 class="large-title">Повторение</h1>
       <select class="ege-input scope-select" aria-label="Предмет" id="review-scope">

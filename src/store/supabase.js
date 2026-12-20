@@ -225,7 +225,7 @@ async function syncWorkspace(choice) {
     const base = saved?.user === user ? saved : null;
     if (!await idb.current('personal')) return store.refreshTab();
     if (!active()) return;
-    const key = workspaceKey(store.state);
+    const key = workspaceKey(store.workspace);
     let action = syncDecision(base, key, revision, workspaceKey(PERSONAL_EMPTY_DATA));
     if (saved && !base) action = 'conflict';
     const explicit = choice && cloudConflict?.user === user && cloudConflict.revision === revision && cloudConflict.key === key;
@@ -275,10 +275,10 @@ async function syncWorkspace(choice) {
     cloudConflict = null;
     if (incoming || action !== 'pull') cloudReport('Синхронизация…');
     if (incoming) {
-      if ((!explicit && store.scrolling()) || store.editing() || key !== workspaceKey(store.state)) return scheduleCloud(1500);
+      if ((!explicit && store.scrolling()) || store.editing() || key !== workspaceKey(store.workspace)) return scheduleCloud(1500);
       await store.restoreCloudBackup({...incoming, workspace}, explicit || !base);
       if (!active()) return;
-      workspace = structuredClone(store.state);
+      workspace = structuredClone(store.workspace);
     }
     let next = revision;
     let media = remote?.backupFormat === cloudFormat ? remote.media : {};
@@ -383,13 +383,13 @@ export function mountSupabase(root, store, onSessionChange) {
       btn.textContent = 'До ' + new Date(row.saved_at).toLocaleString('ru-RU');
       btn.onclick = async () => {
         if (!confirm('Восстановить эту версию на всех устройствах? Сначала создадим локальный снимок.')) return;
-        const key = workspaceKey(store.state);
+        const key = workspaceKey(store.workspace);
         try {
           const [item] = await cloudRequest('/rest/v1/study_history?select=payload&revision=eq.' + row.revision + '&limit=1', undefined, session);
           if (!item) throw new Error('Снимок устарел');
           const copy = await hydrateCopy(item.payload, session);
           if (cloudBusy || session !== cloudSession || !root.isConnected || store.dirty ||
-              workspaceKey(store.state) !== key || cloudConflict) throw new Error('Проверьте синхронизацию и повторите');
+              workspaceKey(store.workspace) !== key || cloudConflict) throw new Error('Проверьте синхронизацию и повторите');
           await store.replaceWorkspace(copy, 'Перед откатом облачной версии');
           showToast('Версия восстановлена');
         } catch (error) { showToast(error.message); }
@@ -462,7 +462,7 @@ export function requestStudyAI(prompt, signal, image) {
   const saved = getStudyModel();
   const choice = saved ? Promise.resolve(saved) : requestStudyModels(signal).then(data => data.defaultModel);
   return choice.then(model => {
-    if (!model) throw Error('Выберите доступную модель GPT в настройках.');
+    if (!model) throw Error('Выберите доступную модель в настройках.');
     return sendStudyRequest({prompt, image, model}, signal);
   }).then(data => data.content);
 }

@@ -1,6 +1,6 @@
 # Фокус с генерацией через ProxyAPI
 
-Один серверный ключ обслуживает тесты, карточки, пробники, задания и конспекты. Приложение получает список GPT начиная с 5.6 через GET https://api.proxyapi.ru/v1/models. Запросы к моделям идут на POST https://api.proxyapi.ru/v1/chat/completions. [Описание каталога ProxyAPI](https://proxyapi.ru/docs/models).
+Один серверный ключ обслуживает тесты, карточки, пробники, задания и конспекты. Приложение получает список GPT начиная с 5.6 и DeepSeek V4.1 Flash 1214 (`deepseek/deepseek-v4.1-flash-1214`) через GET https://api.proxyapi.ru/v1/models. Запросы к моделям идут на POST https://api.proxyapi.ru/v1/chat/completions. [Описание каталога ProxyAPI](https://proxyapi.ru/docs/models).
 
 ## На ПК
 

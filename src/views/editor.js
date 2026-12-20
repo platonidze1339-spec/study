@@ -1,6 +1,7 @@
+import { examContext, examLabel } from '../utils/oge.js';
 import {noteHistory,noteText,cleanNoteHtml,sectionEnd,moveNoteBlocks,blockText} from '../utils/noteBlocks.js';
 import {openNoteAssistant} from './noteAssistant.js';
-import {openStudyPrompt} from '../utils/generate.js';
+import {openStudyMenu,openStudyPrompt} from '../utils/generate.js';
 import {editNoteImage} from './noteImage.js';
 import {startChronology,renderChronology,openChronologyNode,watchChronologySize} from './chronology.js';
 import {chronologyPrompt} from '../utils/chronology.js';
@@ -55,28 +56,27 @@ export function renderTopicNotesEditor(mount, subject, topic, nav, noteIndex) {
         </div>
         <div style="font-size:17px; font-weight:650;">Чистый конспект по теме</div>
         <p style="margin:0; font-size:14px; color:var(--text-secondary); max-width:450px;">
-          Тема «${escapeHtml(topic.title)}» пока пуста. Начните вручную (с таблицами, спойлерами, картинками и формулами) или сгенерируйте конспект по тексту учебника через ИИ.
+          Тема «${escapeHtml(topic.title)}» пока пуста. Напишите конспект вручную или составьте его с помощью ИИ.
         </p>
         <div style="display:flex; gap:8px; flex-wrap:wrap; justify-content:center; margin-top:8px;">
-          <button class="btn btn-primary btn-sm" id="btn-init-note">Начать конспект</button>
+          <button class="btn btn-primary btn-sm" id="btn-init-note">+ Создать конспект</button>
           <button class="btn btn-soft btn-sm" id="empty-note-search">Поиск в конспектах</button>
-          <button class="btn btn-soft-blue btn-sm" id="empty-assistant">✦ Создать с ИИ</button>
-          <button class="btn btn-soft-blue btn-sm" id="btn-ai-note-prompt">Промпт для ИИ</button>
-          <button class="btn btn-soft btn-sm" id="btn-ai-note-paste">+ Импортировать ответ</button>
         </div>
       </div>
     `;
 
     updateNoteViewport(mount.closest('#view-root'));
-    mount.querySelector('#btn-init-note').onclick = () => {
-      store.ensureTopicNote(topic.id, topic.title);
-      renderTopicNotesEditor(mount, subject, topic, nav);
-    };
-    mount.querySelector('#empty-assistant').onclick = () => openNoteAssistant({subject,topic,empty:true,
-      apply:result=>store.saveTopicNoteBlocks(topic.id,result,false)});
+    mount.querySelector('#btn-init-note').onclick = () => openStudyMenu('Создать конспект',{
+      ai:()=>openNoteAssistant({subject,topic,empty:true,
+        apply:result=>store.saveTopicNoteBlocks(topic.id,result,false)}),
+      prompt:openNotePrompt,
+      paste:()=>openPasteAiNote(false),
+      manual:()=>{
+        store.ensureTopicNote(topic.id, topic.title);
+        renderTopicNotesEditor(mount, subject, topic, nav, noteIndex);
+      }
+    });
     mount.querySelector('#empty-note-search').onclick = () => openNoteSearch(nav);
-    mount.querySelector('#btn-ai-note-prompt').onclick = openNotePrompt;
-    mount.querySelector('#btn-ai-note-paste').onclick = () => openPasteAiNote(false);
     return;
   }
 
@@ -121,9 +121,18 @@ export function renderTopicNotesEditor(mount, subject, topic, nav, noteIndex) {
       if(btn) btn.disabled=!history.can(k==='redo');
     }
   }
+  let readingTimer;
+  function readingTime() {
+    const words=blocks.reduce((sum,b)=>sum+(blockText(b).match(/[\p{L}\p{N}]+/gu)?.length || 0),0);
+    return words ? 'Чтение ≈ '+Math.ceil(words/180)+' мин' : 'Чтение · 0 мин';
+  }
   function persistSilent(key) {
     history.record(blocks,key);
     store.saveTopicNoteBlocks(topic.id,blocks,true);
+    clearTimeout(readingTimer);
+    readingTimer=setTimeout(()=>{
+      if(mount.isConnected && get('.reading-time')) get('.reading-time').textContent=readingTime();
+    },450);
     updateHistory();
   }
   function commit(focus) {
@@ -210,6 +219,7 @@ export function renderTopicNotesEditor(mount, subject, topic, nav, noteIndex) {
   const blockCount=()=>blocks.length+' блоков · / для вставки';
 
   function redraw(focusBlockId=null) {
+    clearTimeout(readingTimer);
     treeSizes.disconnect();
     const scroll=[...mount.querySelectorAll('.editor-toolbar,.toolbar-row')].map(x=>[x.scrollLeft,x.scrollTop]);
     const draft=scratchPanel();
@@ -220,6 +230,7 @@ export function renderTopicNotesEditor(mount, subject, topic, nav, noteIndex) {
       <div class="nb-modes">${Object.entries(notebookModes).map(([k,label])=>`<button data-mode="${k}" aria-pressed="${k===mode}">${label}</button>`).join('')}</div>
       <div class="nb-row">${writing()?button('note-more','Материалы')+button('scratch','Черновик')+button('source','Источник'):
         button('outline','План')+button('collection','Подборка')+button('search','Поиск')}${button('print','PDF')}</div>
+      <span class="reading-time study-muted" title="Около 180 слов в минуту">${readingTime()}</span>
       ${!writing()?`<div class="reader-tools">
         ${button('reader',reader?'Выйти':'На весь экран')}
         ${button('smaller','А−','Уменьшить шрифт')}${button('larger','А+','Увеличить шрифт')}
@@ -499,12 +510,12 @@ export function renderTopicNotesEditor(mount, subject, topic, nav, noteIndex) {
     } else slash=null;
     const b=active();
     switch(key) {
-      case 'note-more':return openModal((sheet,close)=>{
-        sheet.innerHTML=`<div class="flow-row"><h3>Материалы конспекта</h3><button class="btn btn-soft btn-sm">Закрыть</button></div>
-          <div class="action-list"><button>Помощник ИИ</button><button>Промпт для ИИ</button><button>Импортировать ответ</button></div>`;
-        const actions=[()=>{},assistant,openNotePrompt,()=>openPasteAiNote(true)];
-        sheet.querySelectorAll('button').forEach((btn,i)=>btn.onclick=()=>{close();actions[i]();});
-      });
+      case 'assistant':
+      case 'note-more':
+        if(key==='assistant' && savedRange && !savedRange.collapsed)return assistant();
+        return openStudyMenu('Материалы конспекта',{
+          ai:assistant,prompt:openNotePrompt,paste:()=>openPasteAiNote(true)
+        });
       case 'smaller':case 'larger':
         fontSize=Math.max(15,Math.min(23,fontSize+(key==='larger'?1:-1)));
         mount.style.setProperty('--reading-size',fontSize+'px');
@@ -541,7 +552,6 @@ export function renderTopicNotesEditor(mount, subject, topic, nav, noteIndex) {
       case 'insert':return showInsert();
       case 'copy':return openNotePrompt();
       case 'paste':return openPasteAiNote(true);
-      case 'assistant':return assistant();
       case 'comment':return addComment();
       case 'undo':return undo();
       case 'redo':return undo(true);
@@ -1244,14 +1254,14 @@ function createDefaultTableBlock() {
 }
 
 function buildAiNotePrompt(subject, topic) {
-  return `Составь глубокий, структурированный конспект для подготовки к ЕГЭ по предмету «${subject.name}» на тему «${topic.title}».
+  return `Составь глубокий, структурированный конспект по предмету «${subject.name}» на тему «${topic.title}» для подготовки к ${examContext(subject)}
 Верни ТОЛЬКО валидный JSON-массив блоков конспекта (без лишнего текста) строго из следующих типов блоков:
 
 [
   { "type": "h1", "html": "${topic.title}" },
   { "type": "p", "highlight": "amber", "label": "Определение", "html": "<b>Термин</b> — точное определение..." },
   { "type": "p", "highlight": "blue", "label": "Правило", "html": "Ключевая закономерность..." },
-  { "type": "p", "highlight": "rose", "label": "Ловушка ЕГЭ", "html": "На чём чаще всего теряют баллы..." },
+  { "type": "p", "highlight": "rose", "label": "Ловушка ${examLabel(subject)}", "html": "На чём чаще всего теряют баллы..." },
   { "type": "formula", "latex": "\\\\frac{a}{b} = c" },
   {
     "type": "table",
@@ -1274,7 +1284,7 @@ function buildAiNotePrompt(subject, topic) {
 Для разветвлённой хронологии можно использовать ещё один тип блока. ${chronologyPrompt}
 Используй только подходящие к теме блоки. В timeline пиши даты в хронологическом порядке без шапки. Для самопроверки оберни несколько ключевых слов в <span class='note-gap'>...</span>. Маркеры: ${notebookSettings().markers.map(([k,label])=>'inline-marker-'+k+' — '+label).join(', ')}.
 ВАЖНО для валидности JSON: внутри полей "html" используй русские кавычки «...» или одинарные '...' в HTML-атрибутах (например <span class='inline-marker-yellow'>...</span>), не забывай запятые между объектами массива.
-Исходный материал (если пусто — составь эталонный конспект по кодификатору ЕГЭ):
+Исходный материал (если пусто — составь эталонный конспект по кодификатору ${examLabel(subject)}):
 [ВСТАВЬ СЮДА ТЕКСТ ИЛИ ОСТАВЬ ПУСТЫМ]`;
 }
 

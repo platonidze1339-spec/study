@@ -1,3 +1,4 @@
+import { examContext } from '../utils/oge.js';
 import { blockText } from '../utils/noteBlocks.js';
 import { renderCardSession } from './review.js';
 import { addStudyButton, copyStudyPrompt, promptWithWishes } from '../utils/generate.js';
@@ -11,8 +12,56 @@ import {
   salvageObjectsFromBrokenArray
 } from '../utils/aiJsonParser.js';
 import { renderTopicNotesEditor } from './editor.js';
-import { renderTopicTestsView } from './tests.js';
+import {
+  renderTopicTestsView, renderActiveTestRunner, buildModuleFinal, moduleFinalId,
+  buildModulePrompt, checkModuleSet, moduleFinalFromSet
+} from './tests.js';
+import { dropDrafts } from '../utils/practice.js';
+import { openStudySet, studySetNotes } from './studySets.js';
+import { openPlanOrder } from './planOrder.js';
+import { trainersFor } from '../utils/trainerCatalog.js';
 import { openNoteSearch } from './noteSearch.js';
+
+const topicLevels={difficulty:['Сложность','Лёгкая','Средняя','Сложная'],priority:['Приоритет','Низкий','Обычный','Высокий']};
+function topicLevelFields(topic={}) {
+  return '<div class="topic-levels">'+Object.entries(topicLevels).map(([field,labels])=>
+    `<label class="form-label">${labels[0]}<select class="ege-input" name="${field}">
+      <option value="">Не задано</option>
+      ${labels.slice(1).map((label,i)=>`<option value="${i+1}" ${topic[field]===i+1?'selected':''}>${label}</option>`).join('')}
+    </select></label>`).join('')+'</div>';
+}
+function readTopicLevels(form) {
+  return Object.fromEntries(Object.keys(topicLevels).map(field=>[field,+form.querySelector('[name="'+field+'"]').value]));
+}
+
+function offerModuleFinal(subject,module,nav) {
+  const topics=subject.topics.filter(t=>t.module===module);
+  if(!topics.length || topics.some(t=>!t.completed))return;
+  const id=moduleFinalId(subject,module);
+  const draft=store.state.testDrafts?.find(d=>d.testId===id);
+  const start=finalTest=>nav.openSubject(subject.id,'plan',{finalTest,module});
+  const context=(module || 'Основной план')+' · тем и подтем — '+topics.length;
+  openStudySet({
+    subject,setId:id,label:'Итоговая контрольная',
+    description:context+'. В контрольную войдут все темы. Прогресс сохраняется автоматически.'+
+      (draft?' Выполнено '+draft.answered+' из '+draft.total+'.':''),
+    existing:{resume:Boolean(draft),start:()=>start(draft?.session || buildModuleFinal(subject,module))},
+    configure:()=>({
+      prompt:buildModulePrompt(subject,module),context,note:studySetNotes(topics),
+      minCount:topics.length,defaultCount:20
+    }),
+    validate:(data,count)=>checkModuleSet(subject,module,data,count),
+    run(set) {
+      if(draft?.session?.variantId===set.id)return start(draft.session);
+      if(draft) {
+        if(!confirm('Начать другой вариант? Ответы в незавершённой контрольной будут удалены.'))return false;
+        dropDrafts(store.state,d=>d.id===draft.id);
+        store.save(true,true);
+      }
+      start(moduleFinalFromSet(subject,module,set));
+    }
+  });
+}
 
 export function renderSubjectView(container, nav, viewState) {
   const { subjectId, subTab = 'plan', options = {} } = viewState;
@@ -23,6 +72,16 @@ export function renderSubjectView(container, nav, viewState) {
     return;
   }
 
+  const trainerCount=trainersFor(subject).length;
+  if (options.finalTest) {
+    container.innerHTML='<div class="page-container"></div>';
+    renderActiveTestRunner(container.firstElementChild,subject,null,options.finalTest,'exam',{
+      exitLabel:'К плану',backResultsLabel:'К плану',
+      onExit:()=>nav.openSubject(subject.id,'plan',{expanded:new Map([[options.module,true]])}),
+      onDrillMistakes:()=>nav.navigate('review',{subjectId:subject.id,drill:true})
+    });
+    return;
+  }
   const activeTopic = store.getActiveTopic(subject.id);
   const totalTopics = subject.topics.length;
   const doneTopics = subject.topics.filter((t) => t.completed).length;
@@ -98,6 +157,9 @@ export function renderSubjectView(container, nav, viewState) {
           : ''
       }
 
+      ${trainerCount && ['plan','tests'].includes(subTab)?`<button class="history-entry" id="history-lab">
+        <span class="module-icon">${ICONS.layers}</span>
+        <span>Тренажёры<small>Доступно · ${trainerCount}</small></span>${ICONS.chevronRight}</button>`:''}
       <div id="subject-tab-mount"></div>
     </div>
   `;
@@ -125,6 +187,7 @@ export function renderSubjectView(container, nav, viewState) {
   });
 
   const mount = container.querySelector('#subject-tab-mount');
+  container.querySelector('#history-lab')?.addEventListener('click',()=>nav.navigate('trainers',{subjectId:subject.id,fromTab:subTab}));
 
   // Позволяем запустить блиц даже если в предмете не выбрана открытая тема
   if (subTab === 'tests' && (options.runBlitz || options.runMistakes)) {
@@ -154,7 +217,7 @@ export function renderSubjectView(container, nav, viewState) {
     viewState.options = {};
     renderTopicNotesEditor(mount, subject, activeTopic, nav, options.noteIndex);
   } else if (subTab === 'tests') {
-    renderTopicTestsView(mount, subject, activeTopic, options);
+    renderTopicTestsView(mount, subject, activeTopic, {...options,offerFinal:module=>offerModuleFinal(subject,module,nav)});
   } else if (subTab === 'cards') {
     viewState.options={};
     renderFlashcardsSubTab(mount, subject, activeTopic, options.cardIndex);
@@ -192,8 +255,9 @@ function renderPlanSubTab(mount, subject, activeTopic, nav, options) {
       <div class="flow-row"><h2 class="section-title">План подготовки</h2><strong>${done} / ${total} · ${pct}%</strong></div>
       <div class="progress-track"><div class="progress-fill" style="width:${pct}%;background:${subject.color}"></div></div>
       <div class="study-actions">
-        <button class="btn btn-primary btn-sm" id="plan-ai">План ЕГЭ с ИИ</button>
+        <button class="btn btn-primary btn-sm" id="plan-ai">План ${store.examLabel} с ИИ</button>
         <button class="btn btn-soft btn-sm" id="plan-search" title="Поиск по материалам">Поиск</button>
+        ${total>1?'<button class="btn btn-soft btn-sm" id="plan-order">⠿ Порядок</button>':''}
         ${canBlitz?'<button class="btn btn-soft-blue btn-sm" id="btn-plan-blitz">Блиц</button>':''}
 
       </div>
@@ -204,6 +268,9 @@ function renderPlanSubTab(mount, subject, activeTopic, nav, options) {
         <option value="">Все темы</option><option value="active">Изучаю</option>
         <option value="new">Не начато</option><option value="due">Повторить</option>
         <option value="done">Завершено</option><option value="starred">Избранное</option>
+        ${Object.entries(topicLevels).map(([field,labels])=>`<optgroup label="${labels[0]}">
+          ${labels.slice(1).map((text,i)=>`<option value="${field}-${i+1}">${text} ${field==='priority'?'приоритет':'сложность'}</option>`).join('')}
+        </optgroup>`).join('')}
       </select>
     </div><div class="module-stack"></div>`:`<div class="empty-state">
       <strong>С чего начнём?</strong>
@@ -212,6 +279,7 @@ function renderPlanSubTab(mount, subject, activeTopic, nav, options) {
     </div>`}`;
   const get=sel=>mount.querySelector(sel);
   get('#plan-search').onclick=()=>openNoteSearch(nav,subject);
+  get('#plan-order')?.addEventListener('click',()=>openPlanOrder(subject));
   get('#plan-ai').onclick=()=>openStudyPlanModal(subject);
   get('#btn-plan-blitz')?.addEventListener('click',()=>nav.openSubject(subject.id,'tests',{runBlitz:true}));
   get('#btn-empty-plan-add')?.addEventListener('click',()=>openAddTopicModal(subject));
@@ -230,7 +298,7 @@ function renderPlanSubTab(mount, subject, activeTopic, nav, options) {
         <button data-review>${topic.reviewRequested?'Снять отметку о повторении':'Добавить в повторение'}</button>
         ${topic.reviewRequested || isTopicDueForReview(topic)?'<button data-reviewed>Уже повторил</button>':''}
         <button data-star>${topic.starred?'Убрать из избранного':'В избранное'}</button>
-        <button data-edit>Переименовать тему</button>
+        <button data-edit>Название, сложность и приоритет</button>
         ${topic.parentId?'':'<button data-sub>Добавить подтему</button>'}
         ${topic!==activeTopic?'<button data-select>Сделать текущей</button>':''}
         ${allowClose && topic===activeTopic?'<button data-before>Завершить все предыдущие темы</button>':''}
@@ -251,6 +319,7 @@ function renderPlanSubTab(mount, subject, activeTopic, nav, options) {
     bind('[data-edit]',()=>openModal((form,done)=>{
       form.innerHTML=`<form class="action-list"><label>Название темы
         <input required class="ege-input" value="${escapeHtml(topic.title)}"></label>
+        ${topicLevelFields(topic)}
         <button class="btn btn-primary">Сохранить</button>
         <button class="btn btn-soft" type="button">Отмена</button></form>`;
       form.querySelector('[type=button]').onclick=done;
@@ -258,7 +327,7 @@ function renderPlanSubTab(mount, subject, activeTopic, nav, options) {
         e.preventDefault();
         const title=form.querySelector('input').value.trim();
         if(!title) return;
-        topic.title=title;done();store.save(false,true);
+        Object.assign(topic,{title},readTopicLevels(form));done();store.save(false,true);
       };
     }));
     bind('[data-delete]',()=>{
@@ -300,19 +369,25 @@ function renderPlanSubTab(mount, subject, activeTopic, nav, options) {
   function drawModules() {
     const term=(options.query || '').trim().toLowerCase().replaceAll('ё','е');
     const filter=options.filter;
+    const [field,level]=(filter || '').split('-');
     stack.innerHTML=groups.map(({module,items},i)=>{
       const matches=items.filter(({topic})=>
-        (!filter || (filter==='starred'?topic.starred:filter==='due'?topic.reviewRequested || isTopicDueForReview(topic):filter===status(topic))) &&
+        (!filter || (level?topic[field]===+level:
+          filter==='starred'?topic.starred:filter==='due'?topic.reviewRequested || isTopicDueForReview(topic):filter===status(topic))) &&
         (!term || (module+' '+topic.title).toLowerCase().replaceAll('ё','е').includes(term)));
       if(!matches.length)return '';
       const open=term || filter || (expanded.get(module) ?? items.some(row=>row.topic===activeTopic));
       const count=items.filter(x=>x.topic.completed).length;
+      const finalId=count===items.length && moduleFinalId(subject,module);
+      const draft=finalId && store.state.testDrafts?.find(d=>d.testId===finalId);
+      const best=finalId && store.getBestAttempt(finalId);
       const marked=items.filter(x=>x.topic.reviewRequested).length;
       const parents=new Set(matches.map(row=>row.topic.id));
       return `<details class="plan-module card" data-module="${i}" ${open?'open':''}>
         <summary>
           <span class="module-icon">${count===items.length?ICONS.check:ICONS.book}</span>
-          <span class="module-name"><small>Модуль ${i+1}${marked?' · Повторить '+marked+'/'+items.length:''}</small>${escapeHtml(module || 'Основной план')}</span>
+          <span class="module-name"><small>Модуль ${i+1}${marked?' · Повторить '+marked+'/'+items.length:''}</small>${escapeHtml(module || 'Основной план')}
+          ${finalId?`<small class="final-status">${draft?'Продолжить контрольную':best?'Контрольная · '+best.pct+'%':'Доступна контрольная'}</small>`:''}</span>
           <span class="module-progress tabular ${count===items.length?'complete':''}">
             ${count} / ${items.length}
             <span class="progress-track"><span class="progress-fill" style="width:${100*count/items.length}%"></span></span>
@@ -321,6 +396,8 @@ function renderPlanSubTab(mount, subject, activeTopic, nav, options) {
           <button class="section-link" data-add="${i}">+ Тема</button>
           <button class="section-link" data-module-menu="${i}">Действия с модулем ⋯</button>
         </div>
+        ${finalId?`<button class="module-final" data-final="${i}"><span>Итоговая контрольная
+          <small>${draft?'Продолжить · '+draft.answered+' из '+draft.total:best?'Лучший результат · '+best.pct+'% · Пройти снова':'Все темы модуля пройдены'}</small></span>${ICONS.chevronRight}</button>`:''}
         ${matches.map(({topic,index},j)=>{
           const current=topic===activeTopic;
           const {note,cards,tests}=resources.get(topic.id);
@@ -331,6 +408,8 @@ function renderPlanSubTab(mount, subject, activeTopic, nav, options) {
             topic.reviewRequested?'<span class="topic-due">На повторении</span>':
               isTopicDueForReview(topic)?'<span class="topic-due">Пора повторить</span>':'',
             topic.starred?'<span class="topic-star">★ Избранное</span>':'',
+            topicLevels.difficulty[topic.difficulty] && topic.difficulty?`<span>${topicLevels.difficulty[topic.difficulty]}</span>`:'',
+            topicLevels.priority[topic.priority] && topic.priority?`<span class="${topic.priority===3?'topic-star':''}">${topicLevels.priority[topic.priority]} приоритет</span>`:'',
             note?`<span>${ICONS.book}Конспект</span>`:'',
             tests?`<span>${ICONS.pen}Тесты · ${tests}</span>`:'',
             cards?`<span>${ICONS.layers}Карточки · ${cards}</span>`:''
@@ -355,6 +434,7 @@ function renderPlanSubTab(mount, subject, activeTopic, nav, options) {
     if(!btn)return;
     const {open,more:menu,complete,add,moduleMenu:group}=btn.dataset;
     if(group!=null) moduleMenu(groups[group]);
+    if(btn.dataset.final!=null) offerModuleFinal(subject,groups[btn.dataset.final].module,nav);
     if(open!=null) openTopic(subject.topics[open],'notes');
     if(menu!=null) more(subject.topics[menu]);
     if(complete!=null) {
@@ -364,6 +444,7 @@ function renderPlanSubTab(mount, subject, activeTopic, nav, options) {
         if(next)expanded.set(next.module,true);
       }
       store.toggleTopicCompleted(subject.id,current.id);
+      if(current.completed) offerModuleFinal(subject,current.module,nav);
     }
     if(add!=null) openAddTopicModal(subject,groups[add].module);
   };
@@ -377,7 +458,7 @@ function openStudyPlanModal(subject) {
   openModal((sheet, close) => {
     sheet.innerHTML = `
       <div style="display:flex;align-items:center;justify-content:space-between;gap:10px">
-        <h3 style="margin:0;font-size:18px">План ЕГЭ · ${escapeHtml(subject.name)}</h3>
+        <h3 style="margin:0;font-size:18px">План ${store.examLabel} · ${escapeHtml(subject.name)}</h3>
         <button class="btn btn-soft btn-sm" id="plan-close">Закрыть</button>
       </div>
       <div style="display:grid;grid-template-columns:minmax(0,1fr);gap:12px;margin-top:16px;font-size:14px">
@@ -455,7 +536,7 @@ function renderFlashcardsSubTab(mount, subject, activeTopic, cardIndex = 0) {
   let idx = cardIndex;
   let flipped = false;
 
-  const makeCardsPrompt = () => `Создай набор карточек активного припоминания (термины, даты, формулы, исключения) по предмету «${subject.name}» на тему «${activeTopic.title}».
+  const makeCardsPrompt = () => `Подготовка к ${examContext(subject)} Создай набор карточек активного припоминания (термины, даты, формулы, исключения) по предмету «${subject.name}» на тему «${activeTopic.title}».
 Верни ТОЛЬКО валидный JSON-массив строго такого формата (формулы можно писать в LaTeX внутри $...$):
 
 [
@@ -664,6 +745,7 @@ function openAddTopicModal(subject, selectedModule, parent) {
         <input class="ege-input" id="top-title-in" placeholder="Например: Задание 12 — личные окончания глаголов" autofocus />
       </div>
 
+      ${topicLevelFields()}
       <label style="display:flex; align-items:center; gap:9px; font-size:14px; margin-bottom:16px; cursor:pointer;">
         <input type="checkbox" id="top-make-active" checked />
         <span>Сразу сделать текущей активной темой</span>
@@ -681,7 +763,7 @@ function openAddTopicModal(subject, selectedModule, parent) {
         showToast('Введите название темы');
         return;
       }
-      store.addTopic(subject.id, { title, module, makeActive, parentId:parent?.id });
+      store.addTopic(subject.id, { title, module, makeActive, parentId:parent?.id, ...readTopicLevels(sheet) });
       close();
       showToast(parent ? 'Подтема добавлена' : 'Тема добавлена в план');
     };

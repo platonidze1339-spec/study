@@ -1,4 +1,5 @@
 import { renderReviewView } from './views/review.js';
+import { renderTrainersView } from './views/historyLab.js';
 import { store } from './store/db.js';
 import { ICONS, escapeHtml, showToast } from './utils/helpers.js';
 import { renderHomeView } from './views/home.js';
@@ -16,7 +17,7 @@ class FocusStudyApp {
     this.islandRoot = document.getElementById('focus-island-root');
 
     this.route = {
-      tab: 'home', // 'home' | 'subject' | 'review' | 'mocks' | 'schedule' | 'settings'
+      tab: 'home', // 'home' | 'subject' | 'review' | 'trainers' | 'mocks' | 'schedule' | 'settings'
       subjectId: 'russian',
       subTab: 'plan',
       options: {}
@@ -49,12 +50,6 @@ class FocusStudyApp {
   }
 
   updateStatus() {
-    const badge = this.root.querySelector('#mistakes-count');
-    if (badge) {
-      const count = store.state.mistakes.length;
-      badge.hidden = !count;
-      if (badge.textContent !== String(count)) badge.textContent = String(count);
-    }
     const warning = document.getElementById('save-warning');
     warning.hidden = !store.saveFailed;
     if (store.saveFailed) warning.querySelector('span').textContent = store.localStatus;
@@ -131,7 +126,8 @@ class FocusStudyApp {
 
   navigate(tab, options = {}) {
     if (tab === 'subject') {
-      const studying = this.route.tab === 'home' && store.getSubject(store.state.profile.studySubjectId);
+      const studying = this.route.tab === 'trainers' ? store.getSubject(this.route.options.subjectId)
+        : this.route.tab === 'home' && store.getSubject(store.state.profile.studySubjectId);
       const fallback =
         studying?.id ||
         store.getSubject(this.route.subjectId)?.id ||
@@ -143,6 +139,10 @@ class FocusStudyApp {
         subTab: studying && studying.id !== this.route.subjectId ? 'plan' : this.route.subTab || 'plan',
         options: {}
       };
+    } else if (tab === 'trainers') {
+      const subjectId = options.subjectId || (this.route.tab === 'subject' ? this.route.subjectId
+        : this.route.tab === 'trainers' ? this.route.options.subjectId : undefined);
+      this.route = { ...this.route, tab, options: { ...options, subjectId } };
     } else {
       this.route = { ...this.route, tab, options };
     }
@@ -172,6 +172,7 @@ class FocusStudyApp {
 
     this.timer = {
       active: true,
+      oge: store.isOge,
       paused: false,
       endsAt: Date.now() + minutes * 60000,
       totalSeconds: minutes * 60,
@@ -213,7 +214,7 @@ class FocusStudyApp {
     this.renderFocusIsland();
 
     if (elapsedMin >= 1) {
-      store.logFocusSession(sid, elapsedMin);
+      store.logFocusSession(sid, elapsedMin, this.timer.oge);
       showToast(`Записано +${elapsedMin} мин чистого фокуса`);
     } else if (completedFull) {
       showToast('Фокус-сессия завершена!');
@@ -257,7 +258,7 @@ class FocusStudyApp {
 
   render(background = false) {
     const previousY = window.scrollY;
-    const mistakesCount = (store.state.mistakes || []).length;
+    const activeTab = this.route.tab === 'review' ? 'home' : this.route.tab;
     const navApi = {
       navigate: (t, opts) => this.navigate(t, opts),
       openSubject: (sid, sub, opts) => this.openSubject(sid, sub, opts),
@@ -269,24 +270,23 @@ class FocusStudyApp {
       <nav class="ios-tabbar" aria-label="Основная навигация">
         <div class="sync-strip"><span role="status"></span><button hidden>Обновить</button></div>
         <div class="ios-tabbar-inner">
-          <button class="tab-item ${this.route.tab === 'home' ? 'active' : ''}" data-nav="home">
+          <button class="tab-item ${activeTab === 'home' ? 'active' : ''}" data-nav="home">
             ${ICONS.home}
             <span>Главная</span>
           </button>
-          <button class="tab-item ${this.route.tab === 'subject' ? 'active' : ''}" data-nav="subject">
+          <button class="tab-item ${activeTab === 'subject' ? 'active' : ''}" data-nav="subject">
             ${ICONS.book}
             <span>Обучение</span>
           </button>
-          <button class="tab-item ${this.route.tab === 'mocks' ? 'active' : ''}" data-nav="mocks">
+          <button class="tab-item ${activeTab === 'mocks' ? 'active' : ''}" data-nav="mocks">
             ${ICONS.chart}
             <span>Пробники</span>
           </button>
-          <button class="tab-item ${this.route.tab === 'review' ? 'active' : ''}" data-nav="review">
-            ${ICONS.refresh}
-            <span>Повторение</span>
-            <span class="tab-badge tabular" id="mistakes-count" ${mistakesCount ? '' : 'hidden'}>${mistakesCount}</span>
+          <button class="tab-item ${activeTab === 'trainers' ? 'active' : ''}" data-nav="trainers">
+            ${ICONS.layers}
+            <span>Тренажёры</span>
           </button>
-          <button class="tab-item ${this.route.tab === 'schedule' ? 'active' : ''}" data-nav="schedule">
+          <button class="tab-item ${activeTab === 'schedule' ? 'active' : ''}" data-nav="schedule">
             ${ICONS.calendar}
             <span>Школа</span>
           </button>
@@ -301,6 +301,8 @@ class FocusStudyApp {
       renderSubjectView(viewMount, navApi, this.route);
     } else if (this.route.tab === 'review') {
       renderReviewView(viewMount,navApi,this.route.options);
+    } else if (this.route.tab === 'trainers') {
+      renderTrainersView(viewMount,navApi,this.route.options);
     } else if (this.route.tab === 'mocks') {
       renderMocksView(viewMount, navApi);
     } else if (this.route.tab === 'schedule') {
@@ -310,7 +312,7 @@ class FocusStudyApp {
     }
 
     this.root.querySelectorAll('[data-nav]').forEach((btn) => {
-      if (btn.dataset.nav===this.route.tab) btn.setAttribute('aria-current','page');
+      if (btn.classList.contains('tab-item') && btn.dataset.nav===activeTab) btn.setAttribute('aria-current','page');
       btn.addEventListener('click', () => {
         this.navigate(btn.getAttribute('data-nav'));
       });

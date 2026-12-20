@@ -22,6 +22,15 @@ export function renderSettingsView(container) {
           <option value="auto">Как в системе</option><option value="light">Светлое</option><option value="dark">Тёмное</option>
         </select>
       </div>
+      <section class="card" style="margin-bottom:12px">
+        <div class="flow-row" style="justify-content:space-between">
+          <strong>Экзамен</strong>
+          <div class="segmented-control" role="group" aria-label="Экзамен" style="width:166px;margin:0">
+            ${['ЕГЭ','ОГЭ'].map(label=>`<button class="segment-btn ${store.examLabel===label?'active':''}" data-exam="${label}" aria-pressed="${store.examLabel===label}">${label}</button>`).join('')}
+          </div>
+        </div>
+        <p class="study-muted" style="margin:10px 0 0">${store.isOge?'9 класс':'11 класс'} · ИИ и пробники настроены на ${store.examLabel}. У каждого экзамена свои планы, конспекты, расписание и результаты. При переключении они сохраняются.</p>
+      </section>
       <!-- Workspace Mode Toggle (Demo vs Personal Clean Mode) -->
       <div class="card" style="margin-bottom:22px; padding:18px 20px;">
         <div style="display:flex; align-items:center; justify-content:space-between; gap:16px;">
@@ -34,7 +43,7 @@ export function renderSettingsView(container) {
             </div>
             <p style="margin:5px 0 0; font-size:13.5px; color:var(--text-secondary); line-height:1.45;">
               ${
-                isDemo
+                isDemo && store.isOge ? 'Пробуй ОГЭ в отдельной песочнице. Выключи демо-режим для работы с личными данными.' : isDemo
                   ? 'Сейчас включён ознакомительный режим с примерами конспектов, формул, пробников и расписания. Выключи тумблер, чтобы перейти в чистый <b>полноценный режим</b>, где ты заполняешь всё сам.'
                   : 'Включён <b>полноценный личный режим</b> — здесь только твои собственные планы, конспекты, тесты, пробники и расписание. Твои данные изолированы от демо-режима и никогда не смешиваются.'
               }
@@ -75,7 +84,7 @@ export function renderSettingsView(container) {
           <label for="study-model" class="section-title">Модель ИИ</label>
           <button type="button" class="section-link" aria-label="Обновить список моделей">Обновить</button>
         </div>
-        <p style="font-size:13.5px;color:var(--text-secondary);margin:8px 0 12px;">ProxyAPI · GPT 5.6 и новее. Выбор действует для всех инструментов ИИ на этом устройстве.</p>
+        <p style="font-size:13.5px;color:var(--text-secondary);margin:8px 0 12px;">ProxyAPI · GPT 5.6 и новее, DeepSeek V4.1 Flash 1214. Выбор действует для всех инструментов ИИ на этом устройстве.</p>
         <select id="study-model" class="ege-input" aria-describedby="study-model-status" disabled></select>
         <div id="study-model-status" role="status" style="font-size:13px;color:var(--text-secondary);margin-top:8px;overflow-wrap:anywhere;"></div>
       </section>
@@ -130,7 +139,11 @@ export function renderSettingsView(container) {
               <div style="min-width:0;">
                 <div style="font-weight:650; font-size:15.5px;">${escapeHtml(s.name)}</div>
                 <div style="font-size:12.5px; color:var(--text-secondary);">
-                  Тем в плане: ${s.topics.length} · Цель: ${s.targetScore}+
+                  Тем в плане: ${s.topics.length}
+                  ${store.isOge ? `<label style="display:inline-flex;align-items:center;gap:4px">Цель
+                    <select class="ege-input" style="width:auto;padding:5px 8px" data-oge-target="${escapeHtml(s.id)}" aria-label="Целевая отметка · ${escapeHtml(s.name)}">
+                      ${[3,4,5].map(n=>`<option ${s.targetScore===n?'selected':''}>${n}</option>`).join('')}
+                    </select></label>` : ` · Цель: ${s.targetScore}+`}
                 </div>
               </div>
             </div>
@@ -152,7 +165,7 @@ export function renderSettingsView(container) {
       <div class="card" style="margin-bottom:22px;">
         <div style="display:grid; grid-template-columns:1fr 1fr; gap:12px;">
           <div class="form-group" style="margin:0;">
-            <label class="form-label">Дата экзамена (отсчёт)</label>
+            <label class="form-label">Дата ${store.examLabel} (отсчёт)</label>
             <input class="ege-input" type="date" id="set-exam-date" value="${escapeHtml(profile.examDate || '')}" />
           </div>
           <div class="form-group" style="margin:0;">
@@ -170,7 +183,7 @@ export function renderSettingsView(container) {
 
       <div class="card" style="display:flex; flex-direction:column; gap:12px;">
         <div style="font-size:14px; color:var(--text-secondary); line-height:1.5;">
-          <b>Установка на iPhone:</b> откройте приложение в Safari → нажмите <b>«Поделиться»</b> → <b>«На экран „Домой“»</b>. Экспорт JSON включает все планы, конспекты, вставленные тесты, пробники и прикреплённые изображения из IndexedDB.
+          <b>Установка на iPhone:</b> откройте приложение в Safari → нажмите <b>«Поделиться»</b> → <b>«На экран „Домой“»</b>. Экспорт и восстановление охватывают оба экзамена. Экспорт JSON включает все планы, конспекты, вставленные тесты, пробники и прикреплённые изображения из IndexedDB.
         </div>
 
         <div style="display:flex; gap:10px; flex-wrap:wrap; padding-top:6px; border-top:1px solid var(--border-hairline);">
@@ -180,12 +193,18 @@ export function renderSettingsView(container) {
             <input type="file" id="inp-import-json" accept="application/json" style="display:none;" />
           </label>
           <button class="btn btn-soft btn-sm" style="color:var(--ios-red); margin-left:auto;" id="btn-reset-mode">
-            ${isDemo ? 'Сбросить демо-данные' : 'Очистить личный режим'}
+            ${isDemo ? 'Сбросить демо-данные' : 'Очистить личный режим'} · ${store.examLabel}
           </button>
         </div>
       </div>
     </div>
   `;
+
+  container.querySelectorAll('[data-exam]').forEach(button=>button.onclick=()=>{
+    if (store.busy || button.dataset.exam===store.examLabel) return;
+    store.setExam(button.dataset.exam==='ОГЭ');
+    showToast('Подготовка к '+store.examLabel);
+  });
 
   container.querySelector('#toggle-side-note-tools').onchange = event => {
     try { store.setSideNoteTools(event.target.checked); }
@@ -239,6 +258,11 @@ export function renderSettingsView(container) {
 
   container.querySelector('#set-add-subj').onclick = () => openAddSubjectModal();
 
+  container.querySelectorAll('[data-oge-target]').forEach(select=>select.onchange=()=>{
+    store.getSubject(select.dataset.ogeTarget).targetScore=Number(select.value);
+    store.save(true,true);
+  });
+
   container.querySelectorAll('[data-remove-subj]').forEach((btn) => {
     btn.onclick = () => {
       if (subjects.length <= 1) {
@@ -283,7 +307,7 @@ export function renderSettingsView(container) {
   });
 
   container.querySelector('#btn-reset-mode').onclick = async () => {
-    if (!confirm('Сбросить текущий режим? Личные изменения синхронизируются с другими устройствами.')) return;
+    if (!confirm(`Сбросить данные ${store.examLabel} в текущем режиме? Личные изменения синхронизируются с другими устройствами.`)) return;
     try { await store.resetCurrentWorkspace(); }
     catch (error) { return showToast(error.message); }
     showToast(

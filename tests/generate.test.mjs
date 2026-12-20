@@ -10,6 +10,7 @@ const route = body => handleStudyRequest(body, name => config[name], signal);
 const models = () => route({action:'models'});
 const luna = 'openai/gpt-6-luna';
 const sol = 'openai/gpt-5.6-sol';
+const flash = 'deepseek/deepseek-v4.1-flash-1214';
 const sent = [];
 let rows = [sol, luna, 'gpt-6-luna', 'openai/gpt-5.5', 'openai/gpt-5.10', 'gpt-7',
   'other/gpt-6-luna', 'openai/gpt-5', 'openai/gpt-4o', 'openai/gpt-image-2', 'openai/gpt-6-fake',
@@ -71,7 +72,7 @@ catalogStatus=401;
 config.FOCUS_PROXYAPI_KEY='new-key';
 assert.match((await models()).error,/ключ/);
 catalogStatus=200;
-rows=[sol,luna];
+rows=[sol,luna,flash,'deepseek-v4.1-flash-1214','deepseek/deepseek-v4-pro'];
 console.log('PASS ProxyAPI catalog, filters, refresh, validation and generation');
 
 // Load the actual Edge entry point with a stub runtime and auth response.
@@ -95,7 +96,12 @@ assert.equal((await post({action:'models'},'Bearer other')).status,403);
 assert.equal((await post({prompt:'test',model:sol},'Bearer other')).status,403);
 assert.equal(requests,beforeAuth);
 const listing = await post({action:'models'},'Bearer test-owner');
-assert.deepEqual((await listing.json()).models,[luna,sol]);
+assert.deepEqual((await listing.json()).models,[luna,sol,flash]);
+const deep = await post({prompt:'Тест ОГЭ',model:flash},'Bearer test-owner');
+assert.deepEqual(await deep.json(),{content:sample});
+assert.equal(sent.at(-1).model,flash);
+assert.equal(sent.at(-1).max_tokens,16384);
+assert.ok(!('max_completion_tokens' in sent.at(-1)));
 const generated = await post({prompt:'test',model:sol},'Bearer test-owner');
 assert.deepEqual(await generated.json(),{content:sample});
 assert.equal(sent.at(-1).model,sol);

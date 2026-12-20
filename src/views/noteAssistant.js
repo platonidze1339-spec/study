@@ -1,3 +1,4 @@
+import { examContext } from '../utils/oge.js';
 import {store} from '../store/db.js';
 import {escapeHtml, openModal, showToast} from '../utils/helpers.js';
 import {blockText} from '../utils/noteBlocks.js';
@@ -31,7 +32,7 @@ export function noteTaskPrompt(action,subject,topic,source,wishes,count) {
     cards:'Ровно '+count+' разных карточек. {"cards":[{"front":"Вопрос","back":"Ответ"}]}',
     test:'Ровно '+count+' разных вопросов. {"title":"Заголовок","questions":[{"type":"single","prompt":"Вопрос","options":["А","Б","В","Г"],"correctIndex":0,"explanation":"Почему"}]}. Индексы с нуля.'
   };
-  return [`ЕГЭ · ${subject.name} · ${topic.title}. ${noteActions[action]}.${source ? ' Используй исходный материал.' : ''}`,
+  return [`Подготовка к ${examContext(subject)} ${subject.name} · ${topic.title}. ${noteActions[action]}.${source ? ' Используй исходный материал.' : ''}`,
     'Верни только валидный JSON на русском языке, без Markdown. Замени образцы содержанием.',
     format[action === 'scan' ? 'table' : action] ||
     '{"blocks":[{"type":"h2","html":"Раздел"},{"type":"p","html":"Текст"}]}. Для короткого ответа достаточно одного p. Допустимы также блоки formula с latex, spoiler с title и html, check с html. В p можно добавить highlight (amber, blue, rose, green) и label. Используй только простую разметку b, i, u. Экранируй обратные слеши LaTeX.',

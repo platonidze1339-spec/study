@@ -1,3 +1,4 @@
+import { ogeBlueprint } from '../utils/oge.js';
 import { openNoteSearch } from './noteSearch.js';
 import { reviewCards, weakTopics, draftTest, studyDay, planMinutes, focusWeek } from '../utils/practice.js';
 import { store } from '../store/db.js';
@@ -127,7 +128,7 @@ export function renderHomeView(container, nav) {
   const kicker=pending?(pending.mode==='exam'?'Экзамен':'Тренировка'):topic?'Текущая тема':'План подготовки';
   container.innerHTML=`<div class="page-container dashboard">
     <header class="flow-row dash-heading">
-      <div><div class="eyebrow-date">${escapeHtml(formatRussianDate(now))}</div>
+      <div><div class="eyebrow-date">${escapeHtml(formatRussianDate(now))} · ${store.examLabel}</div>
         <h1 class="large-title">${getGreeting(now)}</h1></div>
       <div class="study-actions">
         ${store.mode==='demo'?'<button data-nav="settings" class="demo-link">Демо</button>':''}
@@ -149,6 +150,14 @@ export function renderHomeView(container, nav) {
     </section>
     ${drafts.length>1?`<details class="other-drafts card"><summary>Ещё незавершённых попыток · ${drafts.length-1}</summary>
       ${drafts.slice(1).map((d,i)=>`<button class="flow-row flow-link" data-draft="${i+1}"><span>${escapeHtml(d.title)} · ${d.mode==='exam'?'Экзамен':'Тренировка'}</span><b>${d.answered}/${d.total}</b></button>`).join('')}</details>`:''}
+    <div class="card flow-list home-review">
+      <button class="flow-link flow-row" data-nav="review">
+        <span class="tile-icon">${ICONS.refresh}</span>
+        <span class="flow-title">Повторение<small class="tabular"><span>Карточки · ${due.length}</span>
+          <span>Темы · ${reviews.length}</span><span>Ошибки · ${mistakes.length}</span></small></span>
+        ${ICONS.chevronRight}
+      </button>
+    </div>
     <div class="dashboard-grid">
       <section>
         <div class="section-header"><h2 class="section-title">Разминка</h2>
@@ -189,8 +198,8 @@ export function renderHomeView(container, nav) {
       </section>
     </div>
     <div class="card flow-list school-summary">
-      ${days>=0?`<button class="flow-link flow-row" data-nav="settings"><span class="tile-icon">${ICONS.chart}</span>
-        <span class="flow-title">До ${escapeHtml(profile.examLabel || 'экзамена')} · ${days} дн.</span>${ICONS.chevronRight}</button>`:''}
+      ${days>=0 || store.isOge?`<button class="flow-link flow-row" data-nav="settings"><span class="tile-icon">${ICONS.chart}</span>
+        <span class="flow-title">${days>=0?`До ${store.examLabel} · ${days} дн.`:`Указать дату ${store.examLabel}`}</span>${ICONS.chevronRight}</button>`:''}
       <button class="flow-link flow-row" data-nav="schedule"><span class="tile-icon">${ICONS.calendar}</span>
         <span class="flow-title">Школа${weekDay>5?' · Понедельник':''}
           <small>${next?escapeHtml(next.start+' · '+next.title):lessons.length?'Уроки на сегодня закончились':'Заполнить расписание'}</small>
@@ -217,7 +226,7 @@ export function openAddSubjectModal() {
 
   openModal((sheet, close) => {
     const draw = () => {
-      const fields = [...sheet.querySelectorAll('input')].map(input=>[input.id,input.value]);
+      const fields = [...sheet.querySelectorAll('input,select')].map(input=>[input.id,input.value]);
       sheet.innerHTML = `
         <div style="display:flex; align-items:center; justify-content:space-between; margin-bottom:16px;">
           <h3 style="margin:0; font-size:20px; font-weight:700;">Новый предмет</h3>
@@ -229,7 +238,11 @@ export function openAddSubjectModal() {
           <input class="ege-input" id="subj-name-in" placeholder="Например: Английский язык или Физика" autofocus />
         </div>
 
-        <div style="display:grid; grid-template-columns:1fr 1fr; gap:10px;">
+        ${store.isOge?`<div class="form-group">
+          <label for="subj-goal-in" class="form-label">Целевая отметка ОГЭ</label>
+          <select class="ege-input" id="subj-goal-in"><option>5</option><option>4</option><option>3</option></select>
+          <p class="study-muted" data-oge-info></p>
+        </div>`:`<div style="display:grid; grid-template-columns:1fr 1fr; gap:10px;">
           <div class="form-group">
             <label class="form-label">Целевой балл (из 100)</label>
             <input class="ege-input" id="subj-goal-in" type="number" min="1" max="100" value="90" />
@@ -238,7 +251,7 @@ export function openAddSubjectModal() {
             <label class="form-label">Макс. первичный балл</label>
             <input class="ege-input" id="subj-maxp-in" type="number" min="5" max="100" value="50" />
           </div>
-        </div>
+        </div>`}
 
         <div class="form-group">
           <label class="form-label">Акцентный цвет</label>
@@ -270,6 +283,16 @@ export function openAddSubjectModal() {
       `;
 
       for (const [id,value] of fields) sheet.querySelector('#'+id).value=value;
+      if (store.isOge) {
+        const input=sheet.querySelector('#subj-name-in');
+        input.oninput=()=>{
+          const plan=ogeBlueprint({name:input.value});
+          sheet.querySelector('[data-oge-info]').textContent=plan
+            ? `ОГЭ · ${plan.totalTasks} зад. · до ${plan.maxPrimary} баллов`
+            : 'Если для предмета нет структуры ОГЭ, будут доступны план и тренировки по темам.';
+        };
+        input.oninput();
+      }
       sheet.querySelector('#modal-cancel').onclick = close;
       sheet.querySelectorAll('[data-pick-color]').forEach((b) => {
         b.onclick = () => {
@@ -286,7 +309,7 @@ export function openAddSubjectModal() {
       sheet.querySelector('#modal-create-subj').onclick = () => {
         const name = sheet.querySelector('#subj-name-in').value.trim();
         const targetScore = sheet.querySelector('#subj-goal-in').value;
-        const maxPrimary = sheet.querySelector('#subj-maxp-in').value;
+        const maxPrimary = sheet.querySelector('#subj-maxp-in')?.value;
         if (!name) {
           showToast('Введите название предмета');
           return;

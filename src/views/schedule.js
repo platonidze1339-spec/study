@@ -66,7 +66,7 @@ export function renderScheduleView(container) {
         <span style="font-size:17px; font-weight:650;">${DAYS_FULL[selectedDay]}</span>
         <div style="display:flex; gap:6px;">
           <span class="micro-tag tabular">Уроков: ${lessons.length}</span>
-          ${examLessons > 0 ? `<span class="micro-tag current-tag tabular">Профиль ЕГЭ: ${examLessons}</span>` : ''}
+          ${examLessons > 0 ? `<span class="micro-tag current-tag tabular">Профиль ${store.examLabel}: ${examLessons}</span>` : ''}
           ${hwPending > 0 ? `<span class="micro-tag tabular" style="background:var(--ios-amber-soft); color:var(--ios-amber);">ДЗ: ${hwPending}</span>` : ''}
         </div>
       </div>
@@ -102,7 +102,7 @@ export function renderScheduleView(container) {
                       <span style="font-size:15.5px; font-weight:650;">${escapeHtml(les.title)}</span>
                       ${
                         les.isExamFocus
-                          ? `<span class="micro-tag current-tag">Для ЕГЭ</span>`
+                          ? `<span class="micro-tag current-tag">Для ${store.examLabel}</span>`
                           : ''
                       }
                       ${
@@ -224,7 +224,7 @@ export function renderScheduleView(container) {
 
         <label style="display:flex; align-items:center; gap:9px; font-size:14px; margin-bottom:16px; cursor:pointer;">
           <input type="checkbox" id="les-exam" />
-          <span>Связан с моими экзаменами (метка «Для ЕГЭ»)</span>
+          <span>Связан с моими экзаменами (метка «Для ${store.examLabel}»)</span>
         </label>
 
         <button class="btn btn-primary" id="les-save" style="width:100%;">Сохранить в расписание</button>

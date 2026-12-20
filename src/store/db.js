@@ -1,3 +1,4 @@
+import { ogeSubject, ogeGrade } from '../utils/oge.js';
 import { dropDrafts, studyDay } from '../utils/practice.js';
 import { DEMO_DATA, PERSONAL_EMPTY_DATA } from './seed.js';
 import { cleanNoteHtml, normalizeStudyGrid } from '../utils/noteBlocks.js';
@@ -31,6 +32,27 @@ class StudyStore {
     this.saveDebounceTimer = null;
     this.lastSavedAt = null;
     this.idbFallbackActive = false;
+  }
+
+  // Keep the original workspace at the root for existing backups. Sync both
+  // courses as one document, with a stable path for each course's data.
+  set state(data) { this.workspace = data; }
+  get state() { return this.isOge ? this.workspace.oge : this.workspace; }
+  get isOge() { return this.workspace.activeExam === 'oge' && !!this.workspace.oge; }
+  get examLabel() { return this.isOge ? 'ОГЭ' : 'ЕГЭ'; }
+
+  createOgeWorkspace(subjects) {
+    const data = structuredClone(PERSONAL_EMPTY_DATA);
+    data.subjects = (subjects.length ? subjects : data.subjects).map(ogeSubject);
+    data.profile = {...data.profile, examLabel:'ОГЭ', examDate:'', lastSubjectId:data.subjects[0].id};
+    return data;
+  }
+
+  setExam(oge) {
+    if (this.busy || oge === this.isOge) return;
+    if (oge && !this.workspace.oge) this.workspace.oge = this.createOgeWorkspace(this.getSubjects());
+    this.workspace.activeExam = oge ? 'oge' : 'ege';
+    this.save(false,true);
   }
 
   async init() {
@@ -249,9 +271,9 @@ class StudyStore {
     const change = this.change;
     try {
       if (this.idbFallbackActive) {
-        localStorage.setItem(`${LEGACY_LS_KEY}_${mode}`, JSON.stringify(this.state));
+        localStorage.setItem(`${LEGACY_LS_KEY}_${mode}`, JSON.stringify(this.workspace));
       } else {
-        await idb.saveWorkspace(mode, this.state);
+        await idb.saveWorkspace(mode, this.workspace);
         this.channel?.postMessage(mode);
       }
     } catch (error) {
@@ -326,6 +348,11 @@ class StudyStore {
             }
           ];
 
+    if (this.isOge) {
+      this.state.subjects.push(ogeSubject({id,name:name.trim(),shortName,color,softBg:color+'1C',icon,targetScore}));
+      this.save(false,true);
+      return id;
+    }
     this.state.subjects.push({
       id,
       name: name.trim(),
@@ -533,11 +560,15 @@ class StudyStore {
     };
   }
 
-  addTopic(subjectId, { title, module, parentId, makeActive = false }) {
+  addTopic(subjectId, { title, module, parentId, makeActive = false, difficulty, priority }) {
     const subj = this.getSubject(subjectId);
     if (!subj || !title.trim()) return null;
     const topic = this.insertTopic(subj, { title, module, parentId, makeActive });
-    if (topic) this.save(false, true);
+    if (topic) {
+      if (difficulty) topic.difficulty = difficulty;
+      if (priority) topic.priority = priority;
+      this.save(false, true);
+    }
     return topic;
   }
 
@@ -778,8 +809,8 @@ class StudyStore {
   }
 
   getTestsForTopics(subjectId, topicIds) {
-    const matches = t => t.subjectId === subjectId && topicIds.has(t.topicId) && !this.isFipiTest(t);
-    const fromCode = CODE_TESTS.filter(matches).map((t) => ({ ...t, source: 'code' }));
+    const matches = t => t.subjectId === subjectId && !t.studySetId && topicIds.has(t.topicId) && !this.isFipiTest(t);
+    const fromCode = CODE_TESTS.filter(t => (t.examLabel || 'ЕГЭ') === this.examLabel && matches(t)).map((t) => ({ ...t, source: 'code' }));
 
     const fromCustom = (this.state.customTests || [])
       .filter(matches)
@@ -812,7 +843,7 @@ class StudyStore {
       .map((t) => ({ ...t, source: 'custom' }));
 
     const fromCode = CODE_TESTS.filter(
-      (t) => t.subjectId === subjectId && matchesKind(t)
+      (t) => (t.examLabel || 'ЕГЭ') === this.examLabel && t.subjectId === subjectId && matchesKind(t)
     ).map((t) => ({ ...t, source: 'code' }));
 
     const seen = new Set();
@@ -850,10 +881,10 @@ class StudyStore {
     return clean;
   }
 
-  deleteCustomTest(testId) {
+  deleteCustomTest(testId, silent = false) {
     dropDrafts(this.state, d=>d.testId===testId);
     this.state.customTests = (this.state.customTests || []).filter((t) => t.id !== testId);
-    this.save(false, true);
+    this.save(silent, true);
   }
 
   clearNumberDrills(subjectId, ids) {
@@ -982,21 +1013,23 @@ class StudyStore {
     return filtered.sort((a, b) => a.date.localeCompare(b.date));
   }
 
-  addMockExam({ subjectId, date, source, primaryScore, notes = '' }, silent = false) {
+  addMockExam({ subjectId, date, source, primaryScore, componentScore, notes = '' }, silent = false) {
     const subj = this.getSubject(subjectId);
     const maxPrimary = getMaxPrimaryForSubject(subjectId, subj?.maxPrimary);
     const clampedPrimary = Math.max(0, Math.min(maxPrimary, Math.round(Number(primaryScore) || 0)));
-    const secondaryScore = convertPrimaryToSecondary(subjectId, clampedPrimary, maxPrimary);
+    const secondaryScore = this.isOge ? ogeGrade(subj,clampedPrimary,componentScore)
+      : convertPrimaryToSecondary(subjectId, clampedPrimary, maxPrimary);
 
     if (!Array.isArray(this.state.mockExams)) this.state.mockExams = [];
     const entry = {
       id: uid('mock'),
       subjectId,
       date: date || new Date().toISOString().slice(0, 10),
-      source: (source || 'Вариант ЕГЭ').trim(),
+      source: (source || 'Вариант '+this.examLabel).trim(),
       primaryScore: clampedPrimary,
       maxPrimary,
       secondaryScore,
+      ...(this.isOge && componentScore!=null ? {componentScore} : {}),
       notes: notes.trim()
     };
     this.state.mockExams.push(entry);
@@ -1010,9 +1043,11 @@ class StudyStore {
   }
 
   // --- Focus Sessions ---
-  logFocusSession(subjectId, minutes) {
+  logFocusSession(subjectId, minutes, oge = this.isOge) {
     if (minutes < 1) return;
-    this.state.focusSessions.push({
+    const data = oge ? this.workspace.oge : this.workspace;
+    if (!data) return;
+    data.focusSessions.push({
       id: uid('fs'),
       subjectId,
       minutes,
@@ -1119,13 +1154,13 @@ class StudyStore {
 
   async getDiagnostics() {
     if (this.idbFallbackActive) {
-      return { engine: 'LocalStorage Fallback', persisted: false, usageMB: (new Blob([JSON.stringify(this.state)]).size / 1048576).toFixed(2), quotaMB: null };
+      return { engine: 'LocalStorage Fallback', persisted: false, usageMB: (new Blob([JSON.stringify(this.workspace)]).size / 1048576).toFixed(2), quotaMB: null };
     }
     return idb.getStorageDiagnostics();
   }
 
   async exportFullBackupJson() {
-    const workspace = structuredClone(this.state);
+    const workspace = structuredClone(this.workspace);
     const mode = this.mode;
     const media = Object.create(null);
     const missing = [];
@@ -1206,12 +1241,21 @@ class StudyStore {
   }
 
   async resetCurrentWorkspace() {
-    const workspace = this.mode === 'personal' ? PERSONAL_EMPTY_DATA : DEMO_DATA;
-    await this.replaceWorkspace({workspace:structuredClone(workspace)}, 'Перед сбросом режима');
+    const workspace = structuredClone(this.isOge ? this.workspace :
+      this.mode === 'personal' ? PERSONAL_EMPTY_DATA : DEMO_DATA);
+    if (this.isOge) workspace.oge = this.createOgeWorkspace(PERSONAL_EMPTY_DATA.subjects);
+    else if (this.workspace.oge) workspace.oge = this.workspace.oge;
+    await this.replaceWorkspace({workspace}, 'Перед сбросом режима');
   }
 }
 
 export function validateStudyData(ws) {
+  if (ws?.oge || ws?.activeExam === 'oge') {
+    const data=ws.oge;
+    if (!data || data.oge || data.profile?.examLabel!=='ОГЭ' ||
+        !data.subjects?.every?.(s=>s?.examLabel==='ОГЭ')) throw Error('Повреждены данные ОГЭ');
+    validateStudyData(data);
+  }
   const valid = Array.isArray(ws?.subjects) && ws.subjects.every(s => s?.id && Array.isArray(s.topics)) &&
     ['mockExams','customTests','testAttempts','mistakes','focusSessions'].every(k => !(k in ws) || Array.isArray(ws[k])) &&
     ['profile','notesByTopic','flashcardsByTopic','schedule'].every(k => !(k in ws) ||

@@ -1,4 +1,5 @@
-import { addStudyButton } from '../utils/generate.js';
+import { ogeScale, ogeGrade, fullOgeMatch } from '../utils/oge.js';
+import { openStudyGenerator, openStudyMenu, openStudyPrompt } from '../utils/generate.js';
 import { store } from '../store/db.js';
 import {
   convertPrimaryToSecondary,
@@ -15,7 +16,6 @@ import {
 import { ICONS, escapeHtml, openModal, showToast, uid } from '../utils/helpers.js';
 import {
   bindClearMistakes,
-  mistakeBankCard,
   normalizeQuestionList,
   parseTestCodeInput,
   renderActiveTestRunner
@@ -25,12 +25,11 @@ let selectedMockSubjectId = null;
 let activeMocksSubTab = 'variants'; // 'variants' | 'drills' | 'stats'
 
 // Состояние конструктора по каждому предмету (сохраняется на время сессии)
-const builderStateBySubject = Object.create(null);
+const builderStateBySubject = new WeakMap();
 
 function getSubjectBuilderState(subject, blueprint) {
-  if (!builderStateBySubject[subject.id]) {
-    builderStateBySubject[subject.id] = {
-      variantFullMode: true,
+  if (!builderStateBySubject.has(subject)) {
+    builderStateBySubject.set(subject,{
       selectedBlockIds: blueprint.blocks.map((b) => b.id),
       partScope: 'all', // 'all' | 'part1' | 'part2'
       variantDifficulty: 'standard',
@@ -42,15 +41,12 @@ function getSubjectBuilderState(subject, blueprint) {
       drillDifficulty: 'standard',
       drillWishes: '',
       drillListFilterNum: 'all'
-    };
+    });
   }
-  const st = builderStateBySubject[subject.id];
+  const st = builderStateBySubject.get(subject);
   const validBlockIds = new Set(blueprint.blocks.map((b) => b.id));
   st.selectedBlockIds = st.selectedBlockIds.filter((id) => validBlockIds.has(id));
-  if (st.variantFullMode || st.selectedBlockIds.length === 0) {
-    if (st.variantFullMode) st.selectedBlockIds = blueprint.blocks.map((b) => b.id);
-    else if (blueprint.blocks[0]) st.selectedBlockIds = [blueprint.blocks[0].id];
-  }
+  if (!st.selectedBlockIds.length) st.selectedBlockIds = [...validBlockIds];
   if (!blueprint.tasks.some((t) => t.num === Number(st.drillTaskNum))) {
     st.drillTaskNum = blueprint.tasks[0]?.num || 1;
   }
@@ -63,1036 +59,548 @@ const QUESTION_TYPE_LABELS = {
   matching: 'Соответствие',
   sequence: 'Последовательность',
   single: 'Выбор 1 ответа',
-  self_check: 'Развёрнутый ответ (Часть 2)'
+  self_check: 'Развёрнутый ответ'
 };
 
 export function renderMocksView(container) {
-  const subjects = store.getSubjects();
+  const subjects = store.getSubjects().filter(s=>!store.isOge || getFipiBlueprintForSubject(s));
   if (!subjects.length) {
-    container.innerHTML = `<div class="page-container"><div class="empty-state"><p>Сначала добавьте хотя бы один предмет.</p></div></div>`;
+    container.innerHTML = `<div class="page-container"><div class="empty-state">${store.isOge?'Добавьте в настройках предмет ОГЭ, например математику или русский язык.':'Сначала добавьте хотя бы один предмет.'}</div></div>`;
+    return;
+  }
+  const subject = subjects.find(s=>s.id===selectedMockSubjectId) || subjects.find(s =>
+    store.getFipiTestsForSubject(s.id).length || store.getMockExams(s.id).length
+  ) || subjects.find(s=>s.id===store.state.profile.lastSubjectId) || subjects[0];
+  selectedMockSubjectId = subject.id;
+  const blueprint = getFipiBlueprintForSubject(subject);
+  const state = getSubjectBuilderState(subject, blueprint);
+  const variants = store.getFipiTestsForSubject(subject.id, 'variants');
+  const drills = store.getFipiTestsForSubject(subject.id, 'number_drill');
+  const mocks = store.getMockExams(subject.id);
+  const errors = () => (store.state.mistakes || []).filter(m=>m.subjectId===subject.id);
+  const count = errors().length;
+  const byNumber = activeMocksSubTab === 'drills';
+  const tabs = [
+    ['variants','Варианты',variants.length],
+    ['drills','По номеру',drills.length],
+    ['stats','Результаты',mocks.length]
+  ];
+  container.innerHTML = `
+    <div class="page-container mocks-page">
+      <header class="mock-heading">
+        <h1 class="large-title">Пробники ${store.examLabel}</h1>
+        <label class="mock-subject">
+          <span class="mock-dot" style="background:${subject.color}"></span>
+          <span class="subject-long">${escapeHtml(subject.name)}</span>
+          <span class="subject-short">${escapeHtml(subject.shortName || subject.name)}</span>
+          ${ICONS.chevronRight}
+          <select aria-label="Предмет" data-mock-subj>
+            ${subjects.map(s=>`<option value="${escapeHtml(s.id)}" ${s===subject?'selected':''}>${escapeHtml(s.name)}</option>`).join('')}
+          </select>
+        </label>
+      </header>
+      <div class="segmented-control mock-tabs" role="group" aria-label="Раздел пробников">
+        ${tabs.map(([key,label,total])=>`
+          <button class="segment-btn ${key===activeMocksSubTab?'active':''}" aria-pressed="${key===activeMocksSubTab}" data-mocks-subtab="${key}">
+            ${label}<span class="tabular">${total}</span>
+          </button>`).join('')}
+      </div>
+      <div id="mocks-body-mount"></div>
+    </div>`;
+  const get = selector => container.querySelector(selector);
+  const refresh = () => renderMocksView(container);
+  get('[data-mock-subj]').onchange = e => {
+    selectedMockSubjectId = e.target.value;
+    refresh();
+    get('[data-mock-subj]').focus({preventScroll:true});
+  };
+  container.querySelectorAll('[data-mocks-subtab]').forEach(btn => btn.onclick = () => {
+    activeMocksSubTab = btn.dataset.mocksSubtab;
+    refresh();
+    get(`[data-mocks-subtab="${activeMocksSubTab}"]`).focus({preventScroll:true});
+  });
+
+  const body = get('#mocks-body-mount');
+  if (activeMocksSubTab==='stats') {
+    renderMockStatsSection(body,subject,mocks);
     return;
   }
 
-  if (!selectedMockSubjectId || !subjects.some((s) => s.id === selectedMockSubjectId)) {
-    const withContent = subjects.find(
-      (s) => store.getFipiTestsForSubject(s.id).length > 0 || store.getMockExams(s.id).length > 0
-    );
-    selectedMockSubjectId = withContent?.id || store.state.profile.lastSubjectId || subjects[0].id;
-    if (!subjects.some((s) => s.id === selectedMockSubjectId)) {
-      selectedMockSubjectId = subjects[0].id;
-    }
-  }
-
-  const activeSubject = store.getSubject(selectedMockSubjectId);
-  const blueprint = getFipiBlueprintForSubject(activeSubject);
-  const bState = getSubjectBuilderState(activeSubject, blueprint);
-
-  const variantTests = store.getFipiTestsForSubject(activeSubject.id, 'variants');
-  const drillTests = store.getFipiTestsForSubject(activeSubject.id, 'number_drill');
-  const mocks = store.getMockExams(activeSubject.id);
-  const subjectMistakes = (store.state.mistakes || []).filter((m) => m.subjectId === activeSubject.id);
-
-  container.innerHTML = `
-    <div class="page-container">
-      <header class="large-header" style="display:flex; align-items:flex-end; justify-content:space-between; gap:12px; flex-wrap:wrap;">
-        <div>
-          <div class="eyebrow-date">КИМ ФИПИ · БЛОКИ · ШКАЛА 100 БАЛЛОВ</div>
-          <h1 class="large-title">Пробники ЕГЭ</h1>
-        </div>
-        <div style="display:flex; gap:8px; flex-wrap:wrap;">
-          <button class="btn btn-soft btn-sm" id="btn-show-scale">Шкала</button>
-          <button class="btn btn-soft-blue btn-sm" id="btn-header-paste-fipi">
-            <span style="width:15px;height:15px;display:inline-flex;">${ICONS.code}</span>
-            <span>Импорт</span>
-          </button>
-          <button class="btn btn-primary btn-sm" id="btn-add-mock" aria-label="Записать балл">
-            <span style="width:15px;height:15px;display:inline-flex;">${ICONS.plus}</span>
-            <span>Балл</span>
-          </button>
-        </div>
-      </header>
-
-      <!-- Subject Segmented Switcher -->
-      <div class="segmented-control" style="margin-bottom:12px;">
-        ${subjects
-          .map((s) => {
-            const totalItems =
-              store.getFipiTestsForSubject(s.id).length + store.getMockExams(s.id).length;
-            return `
-              <button class="segment-btn ${s.id === activeSubject.id ? 'active' : ''}" data-mock-subj="${escapeHtml(s.id)}">
-                <span style="width:8px;height:8px;border-radius:50%;background:${s.color};"></span>
-                <span>${escapeHtml(s.shortName || s.name)}</span>
-                <span class="tabular" style="opacity:0.6;">${totalItems}</span>
-              </button>
-            `;
-          })
-          .join('')}
-      </div>
-
-      <!-- Mode Sub-Tabs -->
-      <div class="segmented-control" style="margin-bottom:16px;">
-        <button class="segment-btn ${activeMocksSubTab === 'variants' ? 'active' : ''}" data-mocks-subtab="variants">
-          <span>Варианты</span>
-          <span class="tabular" style="opacity:0.65;">${variantTests.length}</span>
-        </button>
-        <button class="segment-btn ${activeMocksSubTab === 'drills' ? 'active' : ''}" data-mocks-subtab="drills">
-          <span>По номеру</span>
-          <span class="tabular" style="opacity:0.65;">${drillTests.length}</span>
-        </button>
-        <button class="segment-btn ${activeMocksSubTab === 'stats' ? 'active' : ''}" data-mocks-subtab="stats">
-          <span>График</span>
-          <span class="tabular" style="opacity:0.65;">${mocks.length}</span>
-        </button>
-      </div>
-
-      ${mistakeBankCard(activeSubject, subjectMistakes.length)}
-
-      <div id="mocks-body-mount"></div>
+  body.innerHTML = `<div class="mock-workspace">
+    <div class="mock-setup">
+      <section class="card mock-builder" aria-label="Конструктор"></section>
+      ${count?`<button class="mock-errors flow-row flow-link card" data-mistake-bank>
+        ${ICONS.refresh}<span class="flow-title">Работа над ошибками</span>
+        <span class="tabular">${count}</span>${ICONS.chevronRight}</button>`:''}
     </div>
-  `;
+    <section class="mock-library"></section>
+  </div>`;
 
-  container.querySelectorAll('[data-mock-subj]').forEach((btn) => {
-    btn.onclick = () => {
-      selectedMockSubjectId = btn.getAttribute('data-mock-subj');
-      renderMocksView(container);
-    };
-  });
-
-  container.querySelectorAll('[data-mocks-subtab]').forEach((btn) => {
-    btn.onclick = () => {
-      activeMocksSubTab = btn.getAttribute('data-mocks-subtab');
-      renderMocksView(container);
-    };
-  });
-
-  container.querySelector('#btn-add-mock').onclick = () => openAddMockModal(activeSubject);
-  container.querySelector('#btn-show-scale').onclick = () => openScaleTableModal(activeSubject);
-  container.querySelector('#btn-header-paste-fipi').onclick = () => {
-    const defaultKind =
-      activeMocksSubTab === 'drills'
-        ? 'number_drill'
-        : bState.variantFullMode && bState.partScope === 'all'
-          ? 'full_mock'
-          : 'block_mock';
-    openPasteFipiCodeModal(container, activeSubject, blueprint, bState, defaultKind);
-  };
-
-  const bodyMount = container.querySelector('#mocks-body-mount');
-
-  const launchMistakesInMocks = () => {
-    const freshMistakes = (store.state.mistakes || []).filter(
-      (m) => m.subjectId === activeSubject.id
-    );
-    if (!freshMistakes.length) {
+  function launch(test,mode) {
+    renderActiveTestRunner(get('.page-container'),subject,null,test,mode,{
+      exitLabel:'К пробникам',backResultsLabel:'К пробникам',
+      onExit:refresh,onDrillMistakes:launchMistakes
+    });
+  }
+  function launchMistakes() {
+    const fresh = errors();
+    if (!fresh.length) {
       showToast('Все ошибки по этому предмету закрыты!');
-      renderMocksView(container);
+      refresh();
       return;
     }
-    const mistakeTest = {
-      id: `mistakes_${activeSubject.id}`,
-      subjectId: activeSubject.id,
-      isMistakeDrill: true,
-      title: `Работа над ошибками · ${activeSubject.shortName || activeSubject.name}`,
-      description: 'Вопросы удаляются из банка ошибок после 2 верных ответов подряд.',
-      questions: freshMistakes.map((m) => ({ ...m.question, _mistakeKey: m.key }))
-    };
-    container.querySelector('[data-mistake-bank]')?.remove();
-    renderActiveTestRunner(bodyMount, activeSubject, null, mistakeTest, 'practice', {
-      exitLabel: 'К пробникам',
-      backResultsLabel: 'К пробникам',
-      onExit: () => renderMocksView(container),
-      onDrillMistakes: () => launchMistakesInMocks()
-    });
-  };
-
-  bindClearMistakes(container, activeSubject);
-  container.querySelector('[data-drill-mistakes]')?.addEventListener('click', launchMistakesInMocks);
-
-  if (activeMocksSubTab === 'variants') {
-    renderFipiVariantsSection(bodyMount, container, activeSubject, blueprint, bState, variantTests, launchMistakesInMocks);
-  } else if (activeMocksSubTab === 'drills') {
-    renderFipiSingleNumberSection(bodyMount, container, activeSubject, blueprint, bState, drillTests, launchMistakesInMocks);
-  } else {
-    renderMockStatsSection(bodyMount, container, activeSubject, mocks);
+    launch({
+      id:`mistakes_${subject.id}`, subjectId:subject.id, isMistakeDrill:true,
+      title:`Работа над ошибками · ${subject.shortName || subject.name}`,
+      questions:fresh.map(m=>({...m.question,_mistakeKey:m.key}))
+    },'practice');
   }
-}
-
-function renderFipiVariantsSection(
-  mount,
-  rootContainer,
-  subject,
-  blueprint,
-  bState,
-  variantTests,
-  launchMistakesFn
-) {
-  const isFullBlocks = bState.selectedBlockIds.length >= blueprint.blocks.length;
-  const resolvedTasks = resolveVariantTasks(blueprint, bState.selectedBlockIds, bState.partScope);
-  const resolvedPrimary = resolvedTasks.reduce((s, t) => s + (t.points || 1), 0);
-  const taskNumsPreview =
-    resolvedTasks.length > 0
-      ? resolvedTasks.length === blueprint.totalTasks
-        ? `Все задания № 1–${blueprint.totalTasks}`
-        : `Задания ЕГЭ: ${formatNumberRanges(resolvedTasks.map((t) => t.num))}`
-      : 'Нет заданий в выбранной части — переключите охват частей или добавьте блок';
-
-  mount.innerHTML = `
-    <div class="card fipi-builder-card" style="margin-bottom:18px; padding:18px 20px;">
-      <div style="display:flex; align-items:flex-start; justify-content:space-between; gap:10px; flex-wrap:wrap; margin-bottom:12px;">
-        <div>
-          <div style="display:flex; align-items:center; gap:7px; flex-wrap:wrap;">
-            <span class="pill-badge" style="background:${subject.softBg}; color:${subject.color};">
-              <span>${escapeHtml(blueprint.examName)} · ФИПИ</span>
-            </span>
-            <span class="micro-tag tabular">КИМ: ${blueprint.totalTasks} зад. · ${blueprint.maxPrimary} перв. б.</span>
-          </div>
-          <h2 style="margin:8px 0 3px; font-size:18.5px; font-weight:700; letter-spacing:-0.018em;">
-            Конструктор пробника ЕГЭ
-          </h2>
-          <div style="font-size:13px; color:var(--text-secondary);">
-            Выберите блоки ФИПИ и нажмите «Создать пробник». Перед сохранением можно проверить задания и ответы.
-          </div>
-        </div>
-      </div>
-
-      <!-- Full vs By Blocks Switch -->
-      <div class="fipi-mode-pills" style="margin-bottom:14px;">
-        <button type="button" class="fipi-choice-pill ${bState.variantFullMode ? 'active' : ''}" id="btn-mode-full-kim">
-          <span style="font-weight:700;">Полноценный вариант (все блоки ФИПИ)</span>
-          <small>Вся структура реального экзамена</small>
-        </button>
-        <button type="button" class="fipi-choice-pill ${!bState.variantFullMode ? 'active' : ''}" id="btn-mode-custom-blocks">
-          <span style="font-weight:700;">По конкретным блокам ФИПИ</span>
-          <small>Выбери 1 или несколько разделов кодификатора</small>
-        </button>
-      </div>
-
-      <!-- Blocks Selector -->
-      <div style="margin-bottom:14px;">
-        <div style="display:flex; align-items:center; justify-content:space-between; gap:8px; margin-bottom:8px; flex-wrap:wrap;">
-          <span class="form-label" style="margin:0;">
-            ${bState.variantFullMode ? 'Включены все блоки кодификатора ФИПИ:' : `Выбери блоки ФИПИ (${bState.selectedBlockIds.length} из ${blueprint.blocks.length}):`}
-          </span>
-          ${
-            !bState.variantFullMode
-              ? `<div style="display:flex; gap:8px;">
-                  <button type="button" class="section-link" style="font-size:12.5px;" id="btn-blocks-all">Выбрать все</button>
-                  <button type="button" class="section-link" style="font-size:12.5px; color:var(--text-secondary);" id="btn-blocks-first">Оставить 1-й</button>
-                </div>`
-              : ''
-          }
-        </div>
-
-        <div class="fipi-blocks-grid">
-          ${blueprint.blocks
-            .map((blk) => {
-              const checked = bState.selectedBlockIds.includes(blk.id);
-              const numsBadge = Array.isArray(blk.taskNumbers) && blueprint.blockSelectionStyle === 'structural'
-                ? `№ ${formatNumberRanges(blk.taskNumbers)}`
-                : Array.isArray(blk.part1Tasks)
-                  ? `Ч.1: № ${formatNumberRanges(blk.part1Tasks)} + Ч.2`
-                  : '';
-              return `
-                <button type="button" class="fipi-block-tile ${checked ? 'selected' : ''}" data-toggle-fipi-block="${escapeHtml(blk.id)}">
-                  <div style="display:flex; align-items:center; justify-content:space-between; gap:6px; width:100%;">
-                    <span class="micro-tag" style="background:${checked ? subject.softBg : 'var(--bg-subtle)'}; color:${checked ? subject.color : 'var(--text-secondary)'}; font-weight:650;">
-                      ${escapeHtml(blk.code)}${numsBadge ? ` · ${escapeHtml(numsBadge)}` : ''}
-                    </span>
-                    <span class="fipi-tile-check ${checked ? 'on' : ''}">${checked ? ICONS.check : ''}</span>
-                  </div>
-                  <div class="fipi-block-title">${escapeHtml(blk.title)}</div>
-                  <div class="fipi-block-sub">${escapeHtml(blk.subtitle || '')}</div>
-                </button>
-              `;
-            })
-            .join('')}
-        </div>
-      </div>
-
-      <!-- Part Scope & Difficulty -->
-      <div class="fipi-controls-row" style="margin-bottom:12px;">
-        <div>
-          <label class="form-label" style="display:block; margin-bottom:6px;">Части КИМ</label>
-          <div class="fipi-inline-chips">
-            <button type="button" class="fipi-chip ${bState.partScope === 'all' ? 'active' : ''}" data-part-scope="all">Ч.1 + Ч.2 (весь)</button>
-            <button type="button" class="fipi-chip ${bState.partScope === 'part1' ? 'active' : ''}" data-part-scope="part1">Только Часть 1</button>
-            <button type="button" class="fipi-chip ${bState.partScope === 'part2' ? 'active' : ''}" data-part-scope="part2">Только Часть 2</button>
-          </div>
-        </div>
-
-        <div>
-          <label class="form-label" style="display:block; margin-bottom:6px;">Сложность ФИПИ</label>
-          <div class="fipi-inline-chips">
-            <button type="button" class="fipi-chip ${bState.variantDifficulty === 'basic' ? 'active' : ''}" data-var-diff="basic">База ФИПИ</button>
-            <button type="button" class="fipi-chip ${bState.variantDifficulty === 'standard' ? 'active' : ''}" data-var-diff="standard">Реальный ЕГЭ</button>
-            <button type="button" class="fipi-chip ${bState.variantDifficulty === 'hard' ? 'active' : ''}" data-var-diff="hard">С ловушками / Гробы</button>
-          </div>
-        </div>
-      </div>
-
-      <div class="form-group" style="margin-bottom:14px;">
-        <input class="ege-input" id="inp-variant-wishes" value="${escapeHtml(bState.variantWishes)}"
-          style="font-size:14px; padding:10px 13px;"
-          placeholder="Доп. уточнение для ИИ (необязательно): напр. сложный текст про науку, кредиты с таблицей..." />
-      </div>
-
-      <!-- Summary & Prompt Actions -->
-      <div class="fipi-summary-bar">
-        <div>
-          <div style="font-size:14px; font-weight:650;" class="tabular">
-            ${isFullBlocks && bState.partScope === 'all' ? 'Полноценный пробник ФИПИ' : 'Сборка по блокам ФИПИ'} ·
-            <span style="color:${subject.color};">${resolvedTasks.length} зад. · ${resolvedPrimary} перв. б.</span>
-          </div>
-          <div style="font-size:12.5px; color:var(--text-secondary); margin-top:2px;">
-            ${escapeHtml(taskNumsPreview)}
-          </div>
-        </div>
-
-        <div style="display:flex; gap:8px; flex-wrap:wrap;">
-          <button type="button" class="btn btn-soft-blue btn-sm" id="btn-copy-var-prompt" ${resolvedTasks.length === 0 ? 'disabled style="opacity:0.45;"' : ''}>
-            <span style="width:15px;height:15px;display:inline-flex;">${ICONS.copy}</span>
-            <span>Скопировать промпт ФИПИ</span>
-          </button>
-          <button type="button" class="btn btn-primary btn-sm" id="btn-paste-var-json">
-            <span style="width:15px;height:15px;display:inline-flex;">${ICONS.code}</span>
-            <span>+ Вставить вариант</span>
-          </button>
-        </div>
-      </div>
-    </div>
-
-    <!-- Saved Interactive Variants List -->
-    <div class="section-header" style="margin-top:8px;">
-      <h2 class="section-title">Мои пробники ФИПИ (${variantTests.length})</h2>
-    </div>
-
-    ${
-      variantTests.length === 0
-        ? `
-      <div class="empty-state">
-        <div class="empty-icon" style="background:${subject.softBg}; color:${subject.color};">${ICONS.spark}</div>
-        <div style="font-size:17px; font-weight:650;">Пока нет интерактивных вариантов</div>
-        <p style="margin:0; font-size:14px; color:var(--text-secondary); max-width:460px;">
-          Нажмите «Создать пробник» или вставьте готовый вариант через JSON.
-        </p>
-      </div>
-    `
-        : `
-      <div style="display:flex; flex-direction:column; gap:12px;">
-        ${variantTests
-          .map((t) => renderFipiTestCard(t, subject))
-          .join('')}
-      </div>
-    `
-    }
-  `;
-
-  mount.querySelector('#inp-variant-wishes')?.addEventListener('input', (e) => {
-    bState.variantWishes = e.target.value;
-  });
-
-  mount.querySelector('#btn-mode-full-kim').onclick = () => {
-    bState.variantFullMode = true;
-    bState.selectedBlockIds = blueprint.blocks.map((b) => b.id);
-    renderMocksView(rootContainer);
-  };
-
-  mount.querySelector('#btn-mode-custom-blocks').onclick = () => {
-    bState.variantFullMode = false;
-    if (bState.selectedBlockIds.length >= blueprint.blocks.length && blueprint.blocks.length > 1) {
-      bState.selectedBlockIds = [blueprint.blocks[0].id];
-    }
-    renderMocksView(rootContainer);
-  };
-
-  mount.querySelector('#btn-blocks-all')?.addEventListener('click', () => {
-    bState.selectedBlockIds = blueprint.blocks.map((b) => b.id);
-    bState.variantFullMode = true;
-    renderMocksView(rootContainer);
-  });
-
-  mount.querySelector('#btn-blocks-first')?.addEventListener('click', () => {
-    bState.variantFullMode = false;
-    bState.selectedBlockIds = [blueprint.blocks[0].id];
-    renderMocksView(rootContainer);
-  });
-
-  mount.querySelectorAll('[data-toggle-fipi-block]').forEach((tile) => {
-    tile.onclick = () => {
-      const bid = tile.getAttribute('data-toggle-fipi-block');
-      if (bState.variantFullMode) {
-        // Клик по конкретному блоку в режиме «Все блоки» сразу фокусирует этот блок для сборки по блокам
-        bState.variantFullMode = false;
-        bState.selectedBlockIds = [bid];
-      } else {
-        const cur = new Set(bState.selectedBlockIds);
-        if (cur.has(bid)) {
-          if (cur.size === 1) {
-            showToast('Должен быть выбран хотя бы один блок ФИПИ');
-            return;
-          }
-          cur.delete(bid);
-        } else {
-          cur.add(bid);
-        }
-        bState.selectedBlockIds = blueprint.blocks
-          .map((b) => b.id)
-          .filter((id) => cur.has(id));
-        if (bState.selectedBlockIds.length === blueprint.blocks.length) {
-          bState.variantFullMode = true;
-        }
-      }
-      renderMocksView(rootContainer);
-    };
-  });
-
-  mount.querySelectorAll('[data-part-scope]').forEach((btn) => {
-    btn.onclick = () => {
-      bState.partScope = btn.getAttribute('data-part-scope');
-      renderMocksView(rootContainer);
-    };
-  });
-
-  mount.querySelectorAll('[data-var-diff]').forEach((btn) => {
-    btn.onclick = () => {
-      bState.variantDifficulty = btn.getAttribute('data-var-diff');
-      renderMocksView(rootContainer);
-    };
-  });
-
-  addStudyButton(mount.querySelector('#btn-copy-var-prompt'), 'Создать пробник', () => ({
-    context: subject.name, prompt: makeVariantPrompt(), tasks: resolvedTasks,
-    save: data => saveStudyMock(data, subject, isFullBlocks && bState.partScope === 'all' ? 'full_mock' : 'block_mock',
-      rootContainer, blueprint.blocks.filter(b=>bState.selectedBlockIds.includes(b.id)))
-  }), {paste:mount.querySelector('#btn-paste-var-json')});
-  const makeVariantPrompt = () =>
-    buildFipiVariantPrompt(subject, {
-      selectedBlockIds: bState.selectedBlockIds,
-      partScope: bState.partScope,
-      difficulty: bState.variantDifficulty,
-      customWishes: bState.variantWishes
-    });
-
-  mount.querySelector('#btn-paste-var-json').onclick = () => {
-    const kind = isFullBlocks && bState.partScope === 'all' ? 'full_mock' : 'block_mock';
-    openPasteFipiCodeModal(rootContainer, subject, blueprint, bState, kind);
-  };
-
-  bindFipiTestCardEvents(mount, rootContainer, subject, blueprint, bState, variantTests, launchMistakesFn);
-}
-
-function renderFipiSingleNumberSection(
-  mount,
-  rootContainer,
-  subject,
-  blueprint,
-  bState,
-  drillTests,
-  launchMistakesFn
-) {
-  const activeTask =
-    blueprint.tasks.find((t) => t.num === Number(bState.drillTaskNum)) || blueprint.tasks[0];
-  const taskBlocks = getBlocksForTaskNumber(blueprint, activeTask.num);
-  const validSubIds = new Set(taskBlocks.map((b) => b.id));
-  bState.drillSubBlockIds = (bState.drillSubBlockIds || []).filter((id) => validSubIds.has(id));
-  const allSubSelected =
-    bState.drillSubBlockIds.length === 0 || bState.drillSubBlockIds.length === taskBlocks.length;
-
-  const presetCounts = [5, 10, 15, 20, 30];
-
-  // Группируем существующие пачки по номеру для удобного фильтра
-  const distinctDrillNums = [
-    ...new Set(
-      drillTests
-        .map((t) => t.targetEgeNumber || t.questions?.[0]?.egeNumber)
-        .filter(Boolean)
-        .map(String)
-    )
-  ].sort((a, b) => Number(a) - Number(b));
-
-  if (!distinctDrillNums.includes(String(bState.drillListFilterNum))) {
-    bState.drillListFilterNum = 'all';
+  get('[data-mistake-bank]')?.addEventListener('click',()=>openModal((sheet,close)=>{
+    sheet.innerHTML = `${mockSheetHeader('Работа над ошибками')}
+      <p class="study-muted">${escapeHtml(subject.name)} · Вопросов в банке — ${count}.
+        Два верных ответа в разных попытках уберут вопрос из списка.</p>
+      <div class="action-list">
+        <button class="btn btn-primary" data-drill-mistakes>Отработать</button>
+        <button class="danger-link" data-clear-mistakes>Очистить отработки</button>
+      </div>`;
+    sheet.querySelector('[data-close]').onclick = close;
+    sheet.querySelector('[data-drill-mistakes]').onclick = ()=>{close();launchMistakes();};
+    bindClearMistakes(sheet,subject,()=>{close();refresh();});
+  }));
+  function paste() {
+    const full = state.selectedBlockIds.length===blueprint.blocks.length && state.partScope==='all';
+    openPasteFipiCodeModal(subject,blueprint,state,byNumber?'number_drill':full?'full_mock':'block_mock');
   }
-  const visibleDrills =
-    bState.drillListFilterNum === 'all'
-      ? drillTests
-      : drillTests.filter(
-          (t) =>
-            String(t.targetEgeNumber || t.questions?.[0]?.egeNumber || '') ===
-            String(bState.drillListFilterNum)
-        );
-  const removable = visibleDrills.filter(t => t.source === 'custom');
+  renderMockBuilder(get('.mock-builder'),subject,blueprint,state,byNumber,paste);
+  renderMockLibrary(get('.mock-library'),subject,byNumber?drills:variants,state,byNumber,paste,launch);
+}
 
-  mount.innerHTML = `
-    <div class="card fipi-builder-card" style="margin-bottom:18px; padding:18px 20px;">
-      <div style="margin-bottom:12px;">
-        <div style="display:flex; align-items:center; gap:7px; flex-wrap:wrap;">
-          <span class="pill-badge" style="background:${subject.softBg}; color:${subject.color};">
-            <span>Тренажёр одного номера · ${escapeHtml(blueprint.examName)}</span>
-          </span>
-          <span class="micro-tag">Банк ФИПИ по блокам</span>
-        </div>
-        <h2 style="margin:8px 0 3px; font-size:18.5px; font-weight:700; letter-spacing:-0.018em;">
-          Сгенерировать пачку заданий одного номера ЕГЭ
-        </h2>
-        <div style="font-size:13px; color:var(--text-secondary);">
-          Выбери конкретный номер КИМ, отфильтруй нужные блоки/подтемы ФИПИ и сгенерируй сразу 10–30 разных заданий для тренировки.
-        </div>
+function mockSheetHeader(title) {
+  return `<div class="flow-row mock-sheet-heading">
+    <h3>${escapeHtml(title)}</h3><button class="btn btn-soft btn-sm" data-close>Закрыть</button>
+  </div>`;
+}
+
+function mockTaskSummary(count,points) {
+  const form = (n,one,few,many) => n%100>=11 && n%100<=14 ? many :
+    n%10===1 ? one : n%10>=2 && n%10<=4 ? few : many;
+  return `${count} ${form(count,'задание','задания','заданий')} · ${points} ${form(points,'первичный балл','первичных балла','первичных баллов')}`;
+}
+
+function mockSetting(label,key,value,options) {
+  return `<label class="mock-setting">
+    ${label}
+    <select aria-label="${label}" data-setting="${key}">
+      ${options.map(([id,text])=>`<option value="${id}" ${id===value?'selected':''}>${text}</option>`).join('')}
+    </select>
+    ${ICONS.chevronRight}
+  </label>`;
+}
+
+// All blocks is a single choice. Tapping a specific one starts a subset.
+function openMockBlocks(blocks,selected,apply) {
+  openModal((sheet,close)=>{
+    sheet.classList.add('mock-block-sheet');
+    const chosen = new Set(selected.length===blocks.length ? [] : selected);
+    sheet.innerHTML = `${mockSheetHeader('Блоки и подтемы')}
+      <div class="mock-block-list">
+        <button data-all><span>Все блоки</span>${ICONS.check}</button>
+        ${blocks.map(block=>{
+          const nums = block.taskNumbers || [...(block.part1Tasks || []),...(block.part2Tasks || [])];
+          const info = [block.code,nums.length && '№ '+formatNumberRanges(nums)].filter(Boolean).join(' · ');
+          return `<button data-block="${escapeHtml(block.id)}">
+            <span>${info?`<small>${escapeHtml(info)}</small>`:''}${escapeHtml(block.title)}
+            ${block.subtitle?`<small>${escapeHtml(block.subtitle)}</small>`:''}</span>${ICONS.check}
+          </button>`;
+        }).join('')}
       </div>
-
-      <!-- Task Number Grid -->
-      <div style="margin-bottom:12px;">
-        <label class="form-label" style="display:block; margin-bottom:7px;">
-          1. Номер задания КИМ ЕГЭ (синим — Часть 1, янтарным — Часть 2):
-        </label>
-        <div class="fipi-num-grid">
-          ${blueprint.tasks
-            .map((t) => {
-              const isSel = t.num === activeTask.num;
-              const isPart2 = t.part === 2;
-              return `
-                <button type="button"
-                  class="fipi-num-btn tabular ${isSel ? 'active' : ''} ${isPart2 ? 'part2' : ''}"
-                  data-pick-task-num="${t.num}"
-                  title="№ ${t.num}: ${escapeHtml(t.title)} (${t.points} б.)">
-                  ${t.num}
-                </button>
-              `;
-            })
-            .join('')}
-        </div>
-      </div>
-
-      <!-- Selected Task Specification Highlight -->
-      <div style="background:var(--bg-subtle); border-radius:14px; padding:12px 14px; margin-bottom:14px; border:1px solid var(--border-hairline);">
-        <div style="display:flex; align-items:center; justify-content:space-between; gap:8px; flex-wrap:wrap;">
-          <div style="display:flex; align-items:center; gap:7px; flex-wrap:wrap;">
-            <span class="pill-badge tabular" style="background:${activeTask.part === 2 ? 'var(--ios-amber-soft)' : 'var(--ios-blue-soft)'}; color:${activeTask.part === 2 ? 'var(--ios-amber)' : 'var(--ios-blue)'};">
-              Задание № ${activeTask.num} · ${activeTask.part === 2 ? 'Часть 2' : 'Часть 1'}
-            </span>
-            <span class="micro-tag">${escapeHtml(QUESTION_TYPE_LABELS[activeTask.type] || activeTask.type)}</span>
-          </div>
-          <span class="micro-tag tabular" style="background:#fff; font-weight:650;">
-            По ФИПИ: ${activeTask.points} перв. б.
-          </span>
-        </div>
-        <div style="font-size:15.5px; font-weight:650; margin-top:7px;">
-          ${escapeHtml(activeTask.title)}
-        </div>
-        ${
-          activeTask.fipiNote
-            ? `<div style="font-size:12.5px; color:var(--text-secondary); margin-top:4px; line-height:1.4;">${escapeHtml(activeTask.fipiNote)}</div>`
-            : ''
-        }
-      </div>
-
-      <!-- Blocks / Subtopics Filter for this Task Number -->
-      ${
-        taskBlocks.length > 0
-          ? `
-        <div style="margin-bottom:14px;">
-          <div style="display:flex; align-items:center; justify-content:space-between; gap:8px; margin-bottom:7px; flex-wrap:wrap;">
-            <label class="form-label" style="margin:0;">
-              2. Блоки и подтемы ФИПИ внутри № ${activeTask.num}:
-            </label>
-            ${
-              !allSubSelected
-                ? `<button type="button" class="section-link" style="font-size:12.5px;" id="btn-reset-drill-subblocks">Сбросить (все блоки)</button>`
-                : `<span style="font-size:12px; color:var(--text-secondary);">Охвачены все блоки ФИПИ</span>`
-            }
-          </div>
-          <div class="fipi-inline-chips">
-            <button type="button" class="fipi-chip ${allSubSelected ? 'active' : ''}" id="btn-drill-all-sub">
-              Все блоки ФИПИ (${taskBlocks.length})
-            </button>
-            ${taskBlocks
-              .map((sb) => {
-                const isPicked = !allSubSelected && bState.drillSubBlockIds.includes(sb.id);
-                return `
-                  <button type="button" class="fipi-chip ${isPicked ? 'active' : ''}" data-toggle-drill-sub="${escapeHtml(sb.id)}">
-                    ${escapeHtml(sb.title)}
-                  </button>
-                `;
-              })
-              .join('')}
-          </div>
-        </div>
-      `
-          : ''
-      }
-
-      <!-- Count & Difficulty -->
-      <div class="fipi-controls-row" style="margin-bottom:12px;">
-        <div>
-          <label class="form-label" style="display:block; margin-bottom:6px;">3. Сколько заданий сгенерировать</label>
-          <div class="fipi-inline-chips" style="align-items:center;">
-            ${presetCounts
-              .map(
-                (cnt) => `
-              <button type="button" class="fipi-chip tabular ${Number(bState.drillCount) === cnt ? 'active' : ''}" data-drill-cnt="${cnt}">
-                ${cnt} шт.
-              </button>
-            `
-              )
-              .join('')}
-            <input type="number" min="2" max="50" id="inp-drill-custom-cnt" class="ege-input tabular"
-              value="${Number(bState.drillCount) || 10}"
-              style="width:74px; padding:6px 10px; font-size:13.5px; height:33px;"
-              title="Своё количество заданий (2–50)" />
-          </div>
-        </div>
-
-        <div>
-          <label class="form-label" style="display:block; margin-bottom:6px;">4. Уровень сложности</label>
-          <div class="fipi-inline-chips">
-            <button type="button" class="fipi-chip ${bState.drillDifficulty === 'basic' ? 'active' : ''}" data-drill-diff="basic">База ФИПИ</button>
-            <button type="button" class="fipi-chip ${bState.drillDifficulty === 'standard' ? 'active' : ''}" data-drill-diff="standard">Реальный ЕГЭ</button>
-            <button type="button" class="fipi-chip ${bState.drillDifficulty === 'hard' ? 'active' : ''}" data-drill-diff="hard">Гробы и ловушки</button>
-          </div>
-        </div>
-      </div>
-
-      <div class="form-group" style="margin-bottom:14px;">
-        <input class="ege-input" id="inp-drill-wishes" value="${escapeHtml(bState.drillWishes)}"
-          style="font-size:14px; padding:10px 13px;"
-          placeholder="Точечный запрос (необязательно): напр. только -ПЛАВ-/-ПЛОВ- и омонимы, только аннуитетные платежи..." />
-      </div>
-
-      <div class="fipi-summary-bar">
-        <div>
-          <div style="font-size:14px; font-weight:650;" class="tabular">
-            Пачка ЕГЭ № ${activeTask.num} ·
-            <span style="color:${subject.color};">${bState.drillCount} заданий · ${bState.drillCount * activeTask.points} перв. б.</span>
-          </div>
-          <div style="font-size:12.5px; color:var(--text-secondary); margin-top:2px;">
-            ${
-              allSubSelected
-                ? 'Все блоки и прототипы ФИПИ этого номера'
-                : `Выбрано блоков/подтем: ${bState.drillSubBlockIds.length} из ${taskBlocks.length}`
-            }
-          </div>
-        </div>
-
-        <div style="display:flex; gap:8px; flex-wrap:wrap;">
-          <button type="button" class="btn btn-soft-blue btn-sm" id="btn-copy-drill-prompt">
-            <span style="width:15px;height:15px;display:inline-flex;">${ICONS.copy}</span>
-            <span>Промпт на ${bState.drillCount} зад. № ${activeTask.num}</span>
-          </button>
-          <button type="button" class="btn btn-primary btn-sm" id="btn-paste-drill-json">
-            <span style="width:15px;height:15px;display:inline-flex;">${ICONS.code}</span>
-            <span>+ Вставить пачку</span>
-          </button>
-        </div>
-      </div>
-    </div>
-
-    <!-- Saved Number Drills -->
-    <div class="section-header" style="margin-top:8px;">
-      <h2 class="section-title">Тренировки по номерам (${drillTests.length})</h2>
-      ${removable.length ? `<button class="btn btn-soft btn-sm" id="clear-number-drills">Очистить пачки (${removable.length})</button>` : ''}
-    </div>
-
-    ${
-      distinctDrillNums.length > 1
-        ? `<div class="fipi-inline-chips" style="margin-bottom:12px;">
-            <button type="button" class="fipi-chip ${bState.drillListFilterNum === 'all' ? 'active' : ''}" data-filter-drill-num="all">
-              Все номера (${drillTests.length})
-            </button>
-            ${distinctDrillNums
-              .map(
-                (n) => `
-              <button type="button" class="fipi-chip tabular ${String(bState.drillListFilterNum) === n ? 'active' : ''}" data-filter-drill-num="${escapeHtml(n)}">
-                ЕГЭ № ${escapeHtml(n)}
-              </button>
-            `
-              )
-              .join('')}
-          </div>`
-        : ''
+      <div class="mock-sheet-foot flow-row">
+        <span class="study-muted" aria-live="polite"></span>
+        <button class="btn btn-primary" data-apply>Готово</button>
+      </div>`;
+    const all = sheet.querySelector('[data-all]');
+    const buttons = sheet.querySelectorAll('[data-block]');
+    function update() {
+      if (chosen.size===blocks.length) chosen.clear();
+      all.setAttribute('aria-pressed',String(!chosen.size));
+      buttons.forEach(btn=>btn.setAttribute('aria-pressed',String(chosen.has(btn.dataset.block))));
+      sheet.querySelector('[aria-live]').textContent = `Выбрано ${chosen.size || blocks.length} из ${blocks.length}`;
     }
-
-    ${
-      visibleDrills.length === 0
-        ? `
-      <div class="empty-state">
-        <div class="empty-icon" style="background:${subject.softBg}; color:${subject.color};">${ICONS.layers}</div>
-        <div style="font-size:17px; font-weight:650;">Нет пачек по отдельным номерам</div>
-        <p style="margin:0; font-size:14px; color:var(--text-secondary); max-width:450px;">
-          Выберите номер ЕГЭ и нажмите «Создать задания».
-        </p>
-      </div>
-    `
-        : `
-      <div style="display:flex; flex-direction:column; gap:12px;">
-        ${visibleDrills.map((t) => renderFipiTestCard(t, subject)).join('')}
-      </div>
-    `
-    }
-  `;
-
-  mount.querySelectorAll('[data-pick-task-num]').forEach((btn) => {
-    btn.onclick = () => {
-      bState.drillTaskNum = Number(btn.getAttribute('data-pick-task-num'));
-      bState.drillSubBlockIds = [];
-      renderMocksView(rootContainer);
-    };
-  });
-
-  mount.querySelector('#btn-drill-all-sub')?.addEventListener('click', () => {
-    bState.drillSubBlockIds = [];
-    renderMocksView(rootContainer);
-  });
-
-  mount.querySelector('#btn-reset-drill-subblocks')?.addEventListener('click', () => {
-    bState.drillSubBlockIds = [];
-    renderMocksView(rootContainer);
-  });
-
-  mount.querySelectorAll('[data-toggle-drill-sub]').forEach((btn) => {
-    btn.onclick = () => {
-      const sid = btn.getAttribute('data-toggle-drill-sub');
-      const cur = new Set(bState.drillSubBlockIds);
-      if (cur.has(sid)) cur.delete(sid);
-      else cur.add(sid);
-      bState.drillSubBlockIds =
-        cur.size >= taskBlocks.length ? [] : [...cur];
-      renderMocksView(rootContainer);
-    };
-  });
-
-  mount.querySelectorAll('[data-drill-cnt]').forEach((btn) => {
-    btn.onclick = () => {
-      bState.drillCount = Number(btn.getAttribute('data-drill-cnt'));
-      renderMocksView(rootContainer);
-    };
-  });
-
-  mount.querySelector('#inp-drill-custom-cnt')?.addEventListener('change', (e) => {
-    const val = Math.max(2, Math.min(50, Number(e.target.value) || 10));
-    bState.drillCount = val;
-    renderMocksView(rootContainer);
-  });
-
-  mount.querySelectorAll('[data-drill-diff]').forEach((btn) => {
-    btn.onclick = () => {
-      bState.drillDifficulty = btn.getAttribute('data-drill-diff');
-      renderMocksView(rootContainer);
-    };
-  });
-
-  mount.querySelector('#inp-drill-wishes')?.addEventListener('input', (e) => {
-    bState.drillWishes = e.target.value;
-  });
-
-  mount.querySelector('#clear-number-drills')?.addEventListener('click', () => {
-    const scope = visibleDrills === drillTests ? 'по всем номерам' : `по № ${bState.drillListFilterNum}`;
-    if (!confirm(`Удалить сохранённые пачки ${scope} по предмету «${subject.name}» (${removable.length})? Банк ошибок и результаты сохранятся.`)) return;
-    store.clearNumberDrills(subject.id, new Set(removable.map(t => t.id)));
-    showToast('Пачки удалены');
-  });
-
-  mount.querySelectorAll('[data-filter-drill-num]').forEach((btn) => {
-    btn.onclick = () => {
-      bState.drillListFilterNum = btn.getAttribute('data-filter-drill-num');
-      renderMocksView(rootContainer);
-    };
-  });
-
-  addStudyButton(mount.querySelector('#btn-copy-drill-prompt'), 'Создать задания', () => ({
-    context: subject.name + ' · № ' + activeTask.num, prompt: makeDrillPrompt(),
-    tasks: Array.from({length:bState.drillCount},()=>activeTask),
-    save: data => saveStudyMock(data,subject,'number_drill',rootContainer,
-      getBlocksForTaskNumber(blueprint,activeTask.num).filter(b=>!bState.drillSubBlockIds.length ||
-        bState.drillSubBlockIds.includes(b.id)),activeTask.num)
-  }), {paste:mount.querySelector('#btn-paste-drill-json')});
-  const makeDrillPrompt = () =>
-    buildFipiSingleNumberPrompt(subject, {
-      taskNumber: activeTask.num,
-      selectedSubBlockIds: bState.drillSubBlockIds,
-      count: bState.drillCount,
-      difficulty: bState.drillDifficulty,
-      customWishes: bState.drillWishes
+    buttons.forEach(btn=>btn.onclick=()=>{
+      const id = btn.dataset.block;
+      if (chosen.has(id)) chosen.delete(id);
+      else chosen.add(id);
+      update();
     });
-
-  mount.querySelector('#btn-paste-drill-json').onclick = () => {
-    openPasteFipiCodeModal(rootContainer, subject, blueprint, bState, 'number_drill');
-  };
-
-  bindFipiTestCardEvents(mount, rootContainer, subject, blueprint, bState, visibleDrills, launchMistakesFn);
+    all.onclick = ()=>{chosen.clear();update();};
+    sheet.querySelector('[data-close]').onclick = close;
+    sheet.querySelector('[data-apply]').onclick = ()=>{
+      close();
+      apply(blocks.filter(b=>!chosen.size || chosen.has(b.id)).map(b=>b.id));
+    };
+    update();
+  });
 }
 
-function renderFipiTestCard(t, subject) {
-  const best = store.getBestAttempt(t.id);
-  const qCount = (t.questions || []).length;
-  const maxPts = (t.questions || []).reduce((s, q) => s + (Number(q.points) || 1), 0);
-  const kind = t.fipiKind || 'block_mock';
-
-  const kindBadge =
-    kind === 'full_mock'
-      ? { label: 'Полный КИМ ФИПИ', bg: 'var(--ios-indigo-soft)', color: 'var(--ios-indigo)' }
-      : kind === 'number_drill'
-        ? {
-            label: `Тренировка · ЕГЭ № ${t.targetEgeNumber || t.questions?.[0]?.egeNumber || '?'}`,
-            bg: 'var(--ios-blue-soft)',
-            color: 'var(--ios-blue)'
-          }
-        : { label: 'Пробник по блокам ФИПИ', bg: 'var(--ios-green-soft)', color: 'var(--ios-green)' };
-
-  const subjMaxP = getMaxPrimaryForSubject(subject.id, subject.maxPrimary);
-  const bestSecondary =
-    best && (kind === 'full_mock' || maxPts === subjMaxP)
-      ? convertPrimaryToSecondary(subject.id, best.earned, subjMaxP)
-      : null;
-
-  const blocksList = Array.isArray(t.fipiBlocks) ? t.fipiBlocks.slice(0, 4) : [];
-  const extraBlocksCnt = Array.isArray(t.fipiBlocks) ? Math.max(0, t.fipiBlocks.length - 4) : 0;
-
-  return `
-    <div class="card">
-      <div style="display:flex; align-items:flex-start; justify-content:space-between; gap:12px;">
-        <div style="min-width:0; flex:1;">
-          <div style="display:flex; align-items:center; gap:6px; flex-wrap:wrap; margin-bottom:6px;">
-            <span class="micro-tag" style="background:${kindBadge.bg}; color:${kindBadge.color}; font-weight:650;">
-              ${escapeHtml(kindBadge.label)}
-            </span>
-            ${blocksList
-              .map((blk) => `<span class="micro-tag">${escapeHtml(String(blk).replace(/^.*?·\s*/, ''))}</span>`)
-              .join('')}
-            ${extraBlocksCnt > 0 ? `<span class="micro-tag">+${extraBlocksCnt} бл.</span>` : ''}
-            ${
-              t.estimatedMinutes
-                ? `<span class="micro-tag tabular">~${t.estimatedMinutes} мин</span>`
-                : ''
-            }
-          </div>
-          <h3 style="margin:0 0 4px; font-size:17px; font-weight:650;">${escapeHtml(t.title)}</h3>
-          ${
-            t.description
-              ? `<p style="margin:0; font-size:13.5px; color:var(--text-secondary);">${escapeHtml(t.description)}</p>`
-              : ''
-          }
-        </div>
-
-        ${
-          best
-            ? `<span class="pill-badge tabular" style="background:${best.pct >= 80 ? 'var(--ios-green-soft)' : 'var(--ios-amber-soft)'}; color:${best.pct >= 80 ? 'var(--ios-green)' : 'var(--ios-amber)'}; flex-shrink:0;">
-                ${bestSecondary !== null ? `${bestSecondary} / 100 б.` : `Лучший: ${best.pct}%`}
-              </span>`
-            : ''
-        }
-      </div>
-
-      <div style="margin-top:14px; padding-top:12px; border-top:1px solid var(--border-hairline); display:flex; align-items:center; justify-content:space-between; gap:10px; flex-wrap:wrap;">
-        <span style="font-size:13px; color:var(--text-secondary);" class="tabular">
-          Заданий: <b>${qCount}</b> · Первичных баллов: <b>${maxPts}</b>
-        </span>
-
-        <div style="display:flex; align-items:center; gap:7px; flex-wrap:wrap;">
-          ${
-            t.source === 'custom'
-              ? `
-                <button class="btn btn-soft btn-sm" data-append-fipi="${escapeHtml(t.id)}" title="Доклеить в этот вариант/пачку ещё задания от ИИ (например Часть 2)">
-                  + Дополнить
-                </button>
-                <button class="icon-btn" style="width:32px;height:32px;color:var(--ios-red);" data-del-fipi="${escapeHtml(t.id)}" title="Удалить">
-                  ${ICONS.trash}
-                </button>
-              `
-              : ''
-          }
-          <button class="btn btn-soft btn-sm" data-run-fipi="${escapeHtml(t.id)}" data-mode="exam">Экзамен</button>
-          <button class="btn btn-primary btn-sm" data-run-fipi="${escapeHtml(t.id)}" data-mode="practice">Тренировка →</button>
-        </div>
-      </div>
-    </div>
-  `;
-}
-
-function bindFipiTestCardEvents(
-  mount,
-  rootContainer,
-  subject,
-  blueprint,
-  bState,
-  testsList,
-  launchMistakesFn
-) {
-  mount.querySelectorAll('[data-del-fipi]').forEach((btn) => {
-    btn.onclick = () => {
-      const id = btn.getAttribute('data-del-fipi');
-      store.deleteCustomTest(id);
-      showToast('Удалено');
-    };
-  });
-
-  mount.querySelectorAll('[data-append-fipi]').forEach((btn) => {
-    btn.onclick = () => {
-      const id = btn.getAttribute('data-append-fipi');
-      const targetTest = testsList.find((x) => x.id === id);
-      if (targetTest) {
-        openAppendQuestionsModal(rootContainer, subject, targetTest);
-      }
-    };
-  });
-
-  mount.querySelectorAll('[data-run-fipi]').forEach((btn) => {
-    btn.onclick = () => {
-      const tid = btn.getAttribute('data-run-fipi');
-      const mode = btn.getAttribute('data-mode') || 'practice';
-      const testObj = testsList.find((x) => x.id === tid);
-      if (!testObj) return;
-      rootContainer.querySelector('[data-mistake-bank]')?.remove();
-      renderActiveTestRunner(mount, subject, null, testObj, mode, {
-        exitLabel: 'К списку ФИПИ',
-        backResultsLabel: 'К списку ФИПИ',
-        onExit: () => renderMocksView(rootContainer),
-        onDrillMistakes: () => launchMistakesFn()
+function openMockNumber(blueprint,task,apply) {
+  openModal((sheet,close)=>{
+    sheet.classList.add('mock-num-sheet');
+    sheet.innerHTML = `${mockSheetHeader('Номер задания')}
+      ${(blueprint.parts || ['Часть 1','Часть 2']).map((label,i)=>{
+        const part=i+1;
+        const tasks = blueprint.tasks.filter(t=>t.part===part);
+        return tasks.length ? `<h4 class="form-label">${label}</h4>
+          <div class="fipi-num-grid">
+          ${tasks.map(t=>`<button class="fipi-num-btn tabular ${part===2?'part2':''}" data-pick-task-num="${t.num}"
+            title="${escapeHtml(t.title)}" aria-label="№ ${t.num}. ${escapeHtml(t.title)}">${t.num}</button>`).join('')}
+          </div>`:'';
+      }).join('')}
+      <div class="mock-task-info" aria-live="polite"></div>
+      <div class="mock-sheet-foot"><button class="btn btn-primary" data-apply>Выбрать номер</button></div>`;
+    const buttons = sheet.querySelectorAll('[data-pick-task-num]');
+    function update() {
+      buttons.forEach(btn=>{
+        const active = Number(btn.dataset.pickTaskNum)===task.num;
+        btn.classList.toggle('active',active);
+        btn.setAttribute('aria-pressed',String(active));
       });
-    };
+      sheet.querySelector('.mock-task-info').innerHTML = `
+        <strong>№ ${task.num} · ${escapeHtml(task.title)}</strong>
+        <div class="study-muted">${escapeHtml(QUESTION_TYPE_LABELS[task.type] || task.type)} · ${task.points} б.</div>
+        ${task.fipiNote?`<p class="study-muted">${escapeHtml(task.fipiNote)}</p>`:''}`;
+      sheet.querySelector('[data-apply]').textContent = `Выбрать № ${task.num}`;
+    }
+    buttons.forEach(btn=>btn.onclick=()=>{
+      task = blueprint.tasks.find(t=>t.num===Number(btn.dataset.pickTaskNum));
+      update();
+    });
+    sheet.querySelector('[data-apply]').onclick = ()=>{close();apply(task.num);};
+    sheet.querySelector('[data-close]').onclick = close;
+    update();
   });
 }
 
-function saveStudyMock(data,subject,kind,container,blocks,num) {
-  Object.assign(data,{subjectId:subject.id,topicId:'__fipi__',fipiKind:kind,
+function renderMockBuilder(mount,subject,blueprint,state,byNumber,paste) {
+  const get = selector => mount.querySelector(selector);
+  const expandedKey = byNumber ? 'drillExpanded' : 'variantExpanded';
+  const diffKey = byNumber ? 'drillDifficulty' : 'variantDifficulty';
+  const wishesKey = byNumber ? 'drillWishes' : 'variantWishes';
+  const blocksKey = byNumber ? 'drillSubBlockIds' : 'selectedBlockIds';
+  const label = byNumber ? 'Создать задания' : 'Создать пробник';
+  const task = byNumber && blueprint.tasks.find(t=>t.num===state.drillTaskNum);
+  const blocks = byNumber ? getBlocksForTaskNumber(blueprint,task.num) : blueprint.blocks;
+  const selected = blocks.filter(b=>state[blocksKey].includes(b.id));
+  const allBlocks = !selected.length || selected.length===blocks.length;
+  const parts = blueprint.parts ? [['all','Все части'],...blueprint.parts.map((name,i)=>['part'+(i+1),name])]
+    : [['all','Обе части'],['part1','Часть 1'],['part2','Часть 2']];
+  const levels = [['basic','Базовая'],['standard','Уровень '+store.examLabel],['hard','Повышенная']];
+  const presets = [5,10,15,20,30];
+  const tasks = byNumber ? [] : resolveVariantTasks(blueprint,state.selectedBlockIds,state.partScope);
+  const full = allBlocks && state.partScope==='all';
+  const title = byNumber ? task.title : selected.length===1 && !allBlocks ? selected[0].title :
+    !allBlocks ? 'Вариант по блокам' :
+    full ? 'Полный вариант' : parts.find(([key])=>key===state.partScope)[1];
+  const empty = !byNumber && !tasks.length;
+  const points = tasks.reduce((sum,t)=>sum+(t.points || 1),full ? blueprint.commonPoints || 0 : 0);
+  const summary = () => byNumber ? mockTaskSummary(state.drillCount,state.drillCount*task.points)
+    : empty ? 'В этой части нет заданий. Измените блоки или часть.' : mockTaskSummary(tasks.length,points);
+  const expanded = Boolean(state[expandedKey]);
+  const head = byNumber?'button':'div';
+
+  mount.innerHTML = `
+    <${head} class="mock-brief" ${byNumber?'data-number aria-haspopup="dialog"':''}>
+      <span class="tile-icon">${byNumber?'№'+task.num:ICONS.layers}</span>
+      <span class="flow-title">${escapeHtml(title)}
+        <small class="tabular" data-summary aria-live="polite">${summary()}</small>
+      </span>
+      ${byNumber?ICONS.chevronRight:''}
+    </${head}>
+    ${store.isOge?`<div class="study-muted mock-range" style="font-size:13px;margin-top:8px">ОГЭ 2027 · 9 класс${full && !byNumber && blueprint.commonPoints?' · в том числе 13 б. за грамотность и фактическую точность':''}</div>`:''}
+    <div class="mock-fields" id="mock-fields" data-expanded="${expanded}">
+      ${byNumber?`<div class="mock-count">
+        <label class="form-label" for="inp-drill-custom-cnt">Количество заданий · 2–50</label>
+        <div>${presets.map(n=>`<button data-drill-cnt="${n}">${n}</button>`).join('')}
+          <input type="number" min="2" max="50" inputmode="numeric" id="inp-drill-custom-cnt" class="ege-input tabular"
+            value="${state.drillCount}">
+        </div></div>`:''}
+      ${blocks.length>1?`<button class="mock-setting" data-blocks aria-haspopup="dialog">
+        ${byNumber?'Подтемы':'Блоки ФИПИ'}<span>${allBlocks?'Все':selected.length+' из'} ${blocks.length}</span>
+        ${ICONS.chevronRight}</button>`:blocks.length?`<div class="study-muted mock-range">${escapeHtml(blocks[0].title)}</div>`:''}
+      ${byNumber || parts.length===2?'':mockSetting('Часть КИМ','partScope',state.partScope,parts)}
+      ${mockSetting('Сложность',diffKey,state[diffKey],levels)}
+      ${!byNumber && tasks.length?`<div class="study-muted mock-range">Задания № ${formatNumberRanges(tasks.map(t=>t.num))}</div>`:''}
+      <input class="ege-input" data-wishes value="${escapeHtml(state[wishesKey])}"
+        aria-label="Пожелания к заданиям" placeholder="Пожелания к заданиям">
+    </div>
+    <div class="mock-actions">
+      <button class="btn btn-primary" data-create-mock ${empty?'disabled':''}>${ICONS.plus}${label}</button>
+      <button class="btn btn-soft" data-config aria-controls="mock-fields" aria-expanded="${expanded}">${expanded?'Свернуть':'Настроить'}</button>
+    </div>`;
+
+  function redraw(focus) {
+    renderMockBuilder(mount,subject,blueprint,state,byNumber,paste);
+    get(focus)?.focus({preventScroll:true});
+  }
+  get('[data-config]').onclick = ()=>{
+    state[expandedKey] = !expanded;
+    redraw('[data-config]');
+  };
+  get('[data-number]')?.addEventListener('click',()=>openMockNumber(blueprint,task,num=>{
+    if (num!==state.drillTaskNum) {
+      state.drillTaskNum = num;
+      state.drillSubBlockIds = [];
+    }
+    redraw('[data-number]');
+  }));
+  get('[data-blocks]')?.addEventListener('click',()=>openMockBlocks(blocks,state[blocksKey],ids=>{
+    state[blocksKey] = byNumber && ids.length===blocks.length ? [] : ids;
+    redraw('[data-blocks]');
+  }));
+  mount.querySelectorAll('[data-setting]').forEach(select=>select.onchange=()=>{
+    state[select.dataset.setting] = select.value;
+    if (select.dataset.setting==='partScope') redraw('[data-setting="partScope"]');
+  });
+  get('[data-wishes]').oninput = e=>{state[wishesKey]=e.target.value;};
+
+  if (byNumber) {
+    const field = get('#inp-drill-custom-cnt');
+    const buttons = mount.querySelectorAll('[data-drill-cnt]');
+    function updateCount(value) {
+      state.drillCount = Math.min(50,Math.max(2,Math.round(Number(value) || 10)));
+      buttons.forEach(btn=>btn.setAttribute('aria-pressed',String(Number(btn.dataset.drillCnt)===state.drillCount)));
+      get('[data-summary]').textContent = summary();
+    }
+    buttons.forEach(btn=>btn.onclick=()=>{field.value=btn.dataset.drillCnt;updateCount(field.value);});
+    field.oninput = ()=>updateCount(field.value);
+    field.onchange = ()=>{field.value=state.drillCount;};
+    updateCount(field.value);
+  }
+
+  get('[data-create-mock]').onclick = ()=>{
+    const options = {difficulty:state[diffKey],customWishes:state[wishesKey]};
+    const prompt = () => byNumber ?
+      buildFipiSingleNumberPrompt(subject,{...options,taskNumber:task.num,selectedSubBlockIds:state.drillSubBlockIds,count:state.drillCount}) :
+      buildFipiVariantPrompt(subject,{...options,selectedBlockIds:state.selectedBlockIds,partScope:state.partScope});
+    const kind = byNumber?'number_drill':full?'full_mock':'block_mock';
+    openStudyMenu(label,{
+      ai:()=>openStudyGenerator(label,{
+        context:byNumber ? `${subject.name} · № ${task.num}` : subject.name,
+        prompt:prompt(),tasks:byNumber?Array(state.drillCount).fill(task):tasks,
+        save:data=>saveStudyMock(data,subject,kind,allBlocks?blocks:selected,byNumber?task.num:undefined)
+      }),
+      prompt:()=>openStudyPrompt(prompt()),
+      paste
+    });
+  };
+}
+
+function mockDrillNumber(test) {
+  return String(test.targetEgeNumber || test.questions?.[0]?.egeNumber || '');
+}
+
+function renderMockLibrary(mount,subject,tests,state,byNumber,paste,launch) {
+  const numbers = byNumber ? [...new Set(tests.map(mockDrillNumber).filter(Boolean))].sort((a,b)=>a-b) : [];
+  if (byNumber && (numbers.length<2 || !numbers.includes(state.drillListFilterNum))) state.drillListFilterNum='all';
+  const filter = byNumber ? state.drillListFilterNum : 'all';
+  const visible = filter==='all' ? tests : tests.filter(t=>mockDrillNumber(t)===filter);
+  const removable = byNumber ? visible.filter(t=>t.source==='custom') : [];
+  mount.innerHTML = `
+    <div class="mock-list-heading flow-row">
+      <h2 class="section-title">${byNumber?'Тренировки':'Мои варианты'}${tests.length?` <span>${visible.length}</span>`:''}</h2>
+      <button class="section-link" id="btn-header-paste-fipi">${ICONS.code}Импорт</button>
+    </div>
+    ${numbers.length>1?`<select class="ege-input" data-filter-drill-num aria-label="Фильтр по номеру">
+      <option value="all">Все номера</option>
+      ${numbers.map(n=>`<option value="${escapeHtml(n)}" ${filter===n?'selected':''}>Задание № ${escapeHtml(n)}</option>`).join('')}
+    </select>`:''}
+    ${visible.length?visible.map(t=>renderFipiTestCard(t,subject)).join(''):
+      `<div class="empty-state"><span class="tile-icon">${byNumber?ICONS.pen:ICONS.book}</span>
+        <strong>${byNumber?'Пока нет тренировок':'Пока нет вариантов'}</strong>
+        <span class="study-muted">${byNumber?'Выберите номер и создайте задания или импортируйте готовый набор.':'Создайте пробник или импортируйте готовый вариант в формате JSON.'}</span>
+      </div>`}
+    ${removable.length && tests.length>1?`<button class="section-link" id="clear-number-drills">Удалить тренировки${filter==='all'?'':' № '+escapeHtml(filter)} (${removable.length})</button>`:''}`;
+
+  mount.querySelector('#btn-header-paste-fipi').onclick = paste;
+  mount.querySelector('[data-filter-drill-num]')?.addEventListener('change',e=>{
+    state.drillListFilterNum=e.target.value;
+    renderMockLibrary(mount,subject,tests,state,byNumber,paste,launch);
+    mount.querySelector('[data-filter-drill-num]').focus({preventScroll:true});
+  });
+  mount.querySelector('#clear-number-drills')?.addEventListener('click',()=>{
+    const scope = filter==='all'?'по всем номерам':`по № ${filter}`;
+    if (!confirm(`Удалить тренировки ${scope} по предмету «${subject.name}» (${removable.length})? Банк ошибок и результаты сохранятся.`)) return;
+    store.clearNumberDrills(subject.id,new Set(removable.map(t=>t.id)));
+    showToast('Тренировки удалены');
+  });
+  mount.querySelectorAll('[data-run-fipi]').forEach(btn=>btn.onclick=()=>{
+    const test = visible.find(t=>t.id===btn.dataset.runFipi);
+    if (test) launch(test,btn.dataset.mode);
+  });
+  mount.querySelectorAll('[data-fipi-info]').forEach(btn=>btn.onclick=()=>{
+    const test = visible.find(t=>t.id===btn.dataset.fipiInfo);
+    if (test) openMockInfo(test);
+  });
+}
+
+function renderFipiTestCard(test,subject) {
+  const best = store.getBestAttempt(test.id);
+  const count = test.questions?.length || 0;
+  const points = (test.questions || []).reduce((s,q)=>s+(Number(q.points) || 1),0);
+  const max = getMaxPrimaryForSubject(subject.id,subject.maxPrimary);
+  const full = test.fipiKind==='full_mock';
+  const complete = full && store.isOge && fullOgeMatch(subject,test.questions);
+  const kind = full ? store.isOge && !complete ? 'Неполный вариант' : 'Полный КИМ' : test.fipiKind==='number_drill' ? 'Задание № '+(mockDrillNumber(test) || '?') : 'По блокам';
+  const record = best && (store.isOge ? `${best.earned} / ${best.maxPoints} б.` : full || points===max ? `${convertPrimaryToSecondary(subject.id,best.earned,max)} / 100` : `${best.pct}%`);
+  const drafts = (store.state.testDrafts || []).filter(d=>d.testId===test.id && d.subjectId===subject.id);
+  const run = (mode,label) => {
+    const draft = drafts.find(d=>d.mode===mode);
+    return `<button class="btn btn-sm ${mode==='exam'?'btn-soft':'btn-soft-blue'}"
+      data-run-fipi="${escapeHtml(test.id)}" data-mode="${mode}">
+      ${label}${draft?`<small>Продолжить · ${draft.answered}/${draft.total}</small>`:''}</button>`;
+  };
+  return `<article class="card mock-test">
+    <div class="mock-test-top">
+      <span>${escapeHtml(kind)}</span>
+      ${best?`<span class="mock-best tabular">Лучший · ${escapeHtml(record)}</span>`:''}
+      <button class="icon-btn" data-fipi-info="${escapeHtml(test.id)}"
+        aria-label="Подробности и действия с вариантом «${escapeHtml(test.title)}»">•••</button>
+    </div>
+    <h3>${escapeHtml(test.title)}</h3>
+    <div class="study-muted tabular">${mockTaskSummary(count,complete?max:points)}${test.estimatedMinutes?` · ~${escapeHtml(test.estimatedMinutes)} мин`:''}</div>
+    <div class="mock-run">${run('practice','Тренировка')}${run('exam','Экзамен')}</div>
+  </article>`;
+}
+
+function openMockInfo(test) {
+  openModal((sheet,close)=>{
+    sheet.innerHTML = `${mockSheetHeader(test.title)}
+      ${test.description?`<p class="study-muted">${escapeHtml(test.description)}</p>`:''}
+      ${Array.isArray(test.fipiBlocks) && test.fipiBlocks.length?`<h4 class="form-label">Блоки и подтемы</h4>
+        <ul class="mock-topics">${test.fipiBlocks.map(b=>`<li>${escapeHtml(b)}</li>`).join('')}</ul>`:''}
+      ${test.source==='custom'?`<div class="action-list">
+        <button data-append-fipi>Дополнить заданиями</button>
+        <button class="danger-link" data-del-fipi>Удалить вариант</button>
+      </div>`:''}`;
+    sheet.querySelector('[data-close]').onclick = close;
+    sheet.querySelector('[data-append-fipi]')?.addEventListener('click',()=>openAppendQuestionsModal(test));
+    sheet.querySelector('[data-del-fipi]')?.addEventListener('click',()=>{
+      if (!confirm(`Удалить «${test.title}» вместе с незавершёнными попытками?`)) return;
+      close();
+      store.deleteCustomTest(test.id);
+      showToast('Удалено');
+    });
+  });
+}
+
+function saveStudyMock(data,subject,kind,blocks,num) {
+  Object.assign(data,{examLabel:store.examLabel,subjectId:subject.id,topicId:'__fipi__',fipiKind:kind,
     fipiBlocks:blocks.map(b=>b.title),targetEgeNumber:num ? String(num) : undefined});
   data.questions = normalizeQuestionList(data.questions,data);
-  store.addCustomTestFromCode(data);
+  if (num) builderStateBySubject.get(subject).drillListFilterNum = 'all';
   activeMocksSubTab = num ? 'drills' : 'variants';
-  renderMocksView(container);
+  store.addCustomTestFromCode(data);
   showToast('Добавлено заданий — ' + data.questions.length);
 }
 
-function openPasteFipiCodeModal(rootContainer, subject, blueprint, bState, defaultKind = 'full_mock') {
+function openPasteFipiCodeModal(subject, blueprint, bState, defaultKind = 'full_mock') {
   openModal((sheet, close) => {
-    let chosenKind = defaultKind;
-
-    const draw = () => {
-      sheet.innerHTML = `
-        <div style="display:flex; align-items:center; justify-content:space-between; margin-bottom:12px;">
-          <h3 style="margin:0; font-size:19px;">Вставить JSON от ИИ · ${escapeHtml(subject.shortName || subject.name)}</h3>
-          <button class="btn btn-soft btn-sm" id="fipi-paste-cancel">Отмена</button>
-        </div>
-
-        <div class="form-group" style="margin-bottom:10px;">
-          <label class="form-label">Раздел сохранения (определится автоматически из JSON или выбери):</label>
-          <div class="fipi-inline-chips">
-            <button type="button" class="fipi-chip ${chosenKind === 'full_mock' ? 'active' : ''}" data-pkind="full_mock">Полный КИМ ФИПИ</button>
-            <button type="button" class="fipi-chip ${chosenKind === 'block_mock' ? 'active' : ''}" data-pkind="block_mock">Пробник по блокам</button>
-            <button type="button" class="fipi-chip ${chosenKind === 'number_drill' ? 'active' : ''}" data-pkind="number_drill">Пачка одного № ЕГЭ</button>
-          </div>
-        </div>
-
-        <p style="margin:0 0 10px; font-size:13px; color:var(--text-secondary);">
-          Вставь JSON-ответ ИИ (даже если длинный ответ ИИ оборвался в конце — парсер восстановит все готовые задания, а остаток можно доклеить кнопкой «+ Дополнить»).
-        </p>
-
-        <textarea class="ege-input" id="fipi-paste-area" rows="10"
-          style="font-family:var(--font-mono); font-size:12.5px;"
-          placeholder='{\n  "fipiKind": "${chosenKind}",\n  "title": "Пробник ЕГЭ ФИПИ",\n  "questions": [ ... ]\n}'></textarea>
-
-        <button class="btn btn-primary" id="fipi-paste-save" style="width:100%; margin-top:12px;">
-          Сохранить в «Пробники ЕГЭ»
-        </button>
-      `;
-
-      sheet.querySelector('#fipi-paste-cancel').onclick = close;
-      sheet.querySelectorAll('[data-pkind]').forEach((b) => {
-        b.onclick = () => {
-          const prevText = sheet.querySelector('#fipi-paste-area')?.value || '';
-          chosenKind = b.getAttribute('data-pkind');
-          draw();
-          sheet.querySelector('#fipi-paste-area').value = prevText;
-        };
-      });
-
-      sheet.querySelector('#fipi-paste-save').onclick = () => {
-        const raw = sheet.querySelector('#fipi-paste-area').value.trim();
-        if (!raw) {
-          showToast('Вставьте JSON-код от ИИ');
-          return;
+    sheet.innerHTML = `${mockSheetHeader('Импорт заданий')}
+      <p class="study-muted">${escapeHtml(subject.name)} · Если в JSON нет типа варианта, используем выбранный ниже.</p>
+      <label class="form-group form-label">Сохранить как
+        <select class="ege-input" data-pkind>
+          <option value="full_mock">Полный вариант</option>
+          <option value="block_mock">Вариант по блокам</option>
+          <option value="number_drill">Тренировку по номеру</option>
+        </select>
+      </label>
+      <label class="form-group form-label">Ответ ИИ в формате JSON
+        <textarea class="ege-input" id="fipi-paste-area" rows="7" placeholder='{"title":"…","questions":[…]}'></textarea>
+      </label>
+      <p class="study-muted">Если ответ оборвался, оставшиеся задания можно добавить позже через меню «•••».</p>
+      <button class="btn btn-primary" id="fipi-paste-save" style="width:100%">Сохранить</button>`;
+    sheet.querySelector('[data-close]').onclick = close;
+    const kind = sheet.querySelector('[data-pkind]');
+    kind.value = defaultKind;
+    sheet.querySelector('#fipi-paste-save').onclick = () => {
+      const raw = sheet.querySelector('#fipi-paste-area').value.trim();
+      if (!raw) {
+        showToast('Вставьте JSON-код от ИИ');
+        return;
+      }
+      try {
+        const parsed = parseTestCodeInput(raw);
+        if (parsed?.examLabel && parsed.examLabel!==store.examLabel) throw Error('Выберите режим другого экзамена в настройках');
+        if (!parsed || !Array.isArray(parsed.questions) || parsed.questions.length === 0) {
+          throw new Error('Не найден массив заданий questions');
         }
-        try {
-          const parsed = parseTestCodeInput(raw);
-          if (!parsed || !Array.isArray(parsed.questions) || parsed.questions.length === 0) {
-            throw new Error('Не найден массив заданий questions');
-          }
 
-          const validKinds = ['full_mock', 'block_mock', 'number_drill'];
-          const resolvedKind = validKinds.includes(parsed.fipiKind) ? parsed.fipiKind : chosenKind;
+        const validKinds = ['full_mock', 'block_mock', 'number_drill'];
+        const resolvedKind = validKinds.includes(parsed.fipiKind) ? parsed.fipiKind : kind.value;
 
-          parsed.id = parsed.id || uid('fipi');
-          parsed.subjectId = subject.id;
-          parsed.topicId = '__fipi__';
-          parsed.fipiKind = resolvedKind;
+        parsed.id = parsed.id || uid('fipi');
+        parsed.subjectId = subject.id;
+        parsed.examLabel = store.examLabel;
+        parsed.topicId = '__fipi__';
+        parsed.fipiKind = resolvedKind;
 
-          if (resolvedKind === 'number_drill' && !parsed.targetEgeNumber) {
-            const firstNum = parsed.questions.find((q) => q.egeNumber || q.taskNumber || q.number);
-            parsed.targetEgeNumber = String(
-              firstNum?.egeNumber ?? firstNum?.taskNumber ?? firstNum?.number ?? bState.drillTaskNum
-            );
-          }
-
-          if (!Array.isArray(parsed.fipiBlocks) || parsed.fipiBlocks.length === 0) {
-            if (resolvedKind === 'number_drill') {
-              const avail = getBlocksForTaskNumber(blueprint, Number(parsed.targetEgeNumber));
-              parsed.fipiBlocks =
-                bState.drillSubBlockIds.length > 0
-                  ? avail.filter((x) => bState.drillSubBlockIds.includes(x.id)).map((x) => x.title)
-                  : avail.map((x) => x.title);
-            } else {
-              parsed.fipiBlocks = blueprint.blocks
-                .filter((x) => bState.selectedBlockIds.includes(x.id))
-                .map((x) => x.title);
-            }
-          }
-
-          parsed.title =
-            parsed.title ||
-            (resolvedKind === 'number_drill'
-              ? `Отработка ЕГЭ № ${parsed.targetEgeNumber} · ${subject.shortName || subject.name}`
-              : resolvedKind === 'full_mock'
-                ? `Пробник ЕГЭ ФИПИ · ${subject.name}`
-                : `Блочный пробник ФИПИ · ${subject.shortName || subject.name}`);
-
-          parsed.questions = normalizeQuestionList(parsed.questions, parsed);
-
-          activeMocksSubTab = resolvedKind === 'number_drill' ? 'drills' : 'variants';
-          close();
-          store.addCustomTestFromCode(parsed);
-          showToast(
-            parsed._salvagedPartial
-              ? `Восстановлено ${parsed.questions.length} зад. из обрезанного ответа ИИ!`
-              : `Добавлено: «${parsed.title}» (${parsed.questions.length} зад.)`
+        if (resolvedKind === 'number_drill' && !parsed.targetEgeNumber) {
+          const firstNum = parsed.questions.find((q) => q.egeNumber || q.ogeNumber || q.taskNumber || q.number);
+          parsed.targetEgeNumber = String(
+            firstNum?.egeNumber ?? firstNum?.ogeNumber ?? firstNum?.taskNumber ?? firstNum?.number ?? bState.drillTaskNum
           );
-        } catch (err) {
-          showToast(`Ошибка чтения JSON: ${err.message}`);
         }
-      };
-    };
 
-    draw();
+        if (!Array.isArray(parsed.fipiBlocks) || parsed.fipiBlocks.length === 0) {
+          if (resolvedKind === 'number_drill') {
+            const avail = getBlocksForTaskNumber(blueprint, Number(parsed.targetEgeNumber));
+            parsed.fipiBlocks =
+              Number(parsed.targetEgeNumber) === bState.drillTaskNum && bState.drillSubBlockIds.length > 0
+                ? avail.filter((x) => bState.drillSubBlockIds.includes(x.id)).map((x) => x.title)
+                : avail.map((x) => x.title);
+          } else {
+            parsed.fipiBlocks = blueprint.blocks
+              .filter((x) => bState.selectedBlockIds.includes(x.id))
+              .map((x) => x.title);
+          }
+        }
+
+        parsed.title =
+          parsed.title ||
+          (resolvedKind === 'number_drill'
+            ? `Отработка ${store.examLabel} № ${parsed.targetEgeNumber} · ${subject.shortName || subject.name}`
+            : resolvedKind === 'full_mock'
+              ? `Пробник ${store.examLabel} ФИПИ · ${subject.name}`
+              : `Блочный пробник ФИПИ · ${subject.shortName || subject.name}`);
+
+        parsed.questions = normalizeQuestionList(parsed.questions, parsed);
+
+        activeMocksSubTab = resolvedKind === 'number_drill' ? 'drills' : 'variants';
+        close();
+        if (resolvedKind === 'number_drill') bState.drillListFilterNum = 'all';
+        store.addCustomTestFromCode(parsed);
+        showToast(
+          parsed._salvagedPartial
+            ? `Восстановлено ${parsed.questions.length} зад. из обрезанного ответа ИИ!`
+            : `Добавлено: «${parsed.title}» (${parsed.questions.length} зад.)`
+        );
+      } catch (err) {
+        showToast(`Ошибка чтения JSON: ${err.message}`);
+      }
+    };
   });
 }
 
-function openAppendQuestionsModal(rootContainer, subject, targetTest) {
+function openAppendQuestionsModal(targetTest) {
   openModal((sheet, close) => {
-    sheet.innerHTML = `
-      <div style="display:flex; align-items:center; justify-content:space-between; margin-bottom:10px;">
-        <h3 style="margin:0; font-size:18.5px;">Дополнить заданиями</h3>
-        <button class="btn btn-soft btn-sm" id="app-q-cancel">Отмена</button>
-      </div>
-      <p style="margin:0 0 10px; font-size:13px; color:var(--text-secondary);">
-        Вставь объект теста или массив <code>questions</code> от ИИ — новые задания добавятся в конец «<b>${escapeHtml(targetTest.title)}</b>» (сейчас: ${(targetTest.questions || []).length} зад.).
-      </p>
-      <textarea class="ege-input" id="app-q-area" rows="9"
-        style="font-family:var(--font-mono); font-size:12.5px;"
-        placeholder='[ { "egeNumber": "13", "type": "self_check", ... } ]'></textarea>
+    sheet.innerHTML = `${mockSheetHeader('Дополнить заданиями')}
+      <p class="study-muted">Вставьте тест или массив вопросов в формате JSON. Задания добавятся в конец варианта «${escapeHtml(targetTest.title)}».</p>
+      <textarea class="ege-input" id="app-q-area" rows="7" aria-label="Новые задания" placeholder='[ { "egeNumber": "13", "type": "self_check", ... } ]'></textarea>
       <button class="btn btn-primary" id="app-q-save" style="width:100%; margin-top:12px;">
         Добавить задания в конец
       </button>
     `;
 
-    sheet.querySelector('#app-q-cancel').onclick = close;
+    sheet.querySelector('[data-close]').onclick = close;
     sheet.querySelector('#app-q-save').onclick = () => {
       const raw = sheet.querySelector('#app-q-area').value.trim();
       if (!raw) {
@@ -1101,6 +609,7 @@ function openAppendQuestionsModal(rootContainer, subject, targetTest) {
       }
       try {
         const parsed = parseTestCodeInput(raw);
+        if (parsed?.examLabel && parsed.examLabel!==store.examLabel) throw Error('Выберите режим другого экзамена в настройках');
         const rawList = Array.isArray(parsed) ? parsed : parsed?.questions;
         if (!Array.isArray(rawList) || rawList.length === 0) {
           throw new Error('Не найдено ни одного задания');
@@ -1120,134 +629,69 @@ function openAppendQuestionsModal(rootContainer, subject, targetTest) {
   });
 }
 
-function renderMockStatsSection(mount, rootContainer, activeSubject, mocks) {
-  const latest = mocks.length ? mocks[mocks.length - 1] : null;
-  const prev = mocks.length >= 2 ? mocks[mocks.length - 2] : null;
-  const best = mocks.length
-    ? mocks.reduce((b, cur) => (cur.secondaryScore > b.secondaryScore ? cur : b), mocks[0])
-    : null;
-  const delta = latest && prev ? latest.secondaryScore - prev.secondaryScore : null;
-  const target = activeSubject.targetScore || 90;
-  const gapToGoal = latest ? Math.max(0, target - latest.secondaryScore) : null;
-
+function renderMockStatsSection(mount,subject,mocks) {
+  const latest = mocks.at(-1), previous = mocks.at(-2);
+  const oge=store.isOge;
+  const ceiling=oge?5:100;
+  const target = subject.targetScore || (oge?5:90);
+  const best = mocks.reduce((highest,m)=>Math.max(highest,m.secondaryScore),0);
+  const delta = previous ? latest.secondaryScore - previous.secondaryScore : 0;
+  const gap = latest && target - latest.secondaryScore;
   mount.innerHTML = `
-    <!-- Summary Metrics Row -->
-    <div class="mock-stats-grid" style="margin-bottom:16px;">
-      <div class="card" style="padding:15px 17px;">
-        <div style="font-size:12px; color:var(--text-secondary); font-weight:600; text-transform:uppercase;">Последний балл</div>
-        <div class="tabular" style="font-size:29px; font-weight:750; letter-spacing:-0.03em; margin-top:4px; color:${activeSubject.color};">
-          ${latest ? latest.secondaryScore : '—'}
-          ${
-            delta !== null
-              ? `<span style="font-size:13.5px; font-weight:650; color:${delta >= 0 ? 'var(--ios-green)' : 'var(--ios-red)'}; margin-left:4px;">
-                  ${delta >= 0 ? `+${delta}` : delta}
-                </span>`
-              : ''
-          }
+    <div class="mock-results">
+      <section class="card mock-chart">
+        <h2 class="section-title">${oge?'Динамика отметок':'Динамика баллов'}</h2>
+        ${oge?'<p class="study-muted">Отметки ориентировочные, по порогам 2026 года. Шкала вашего региона может отличаться.</p>':''}
+        ${latest?`
+          <dl class="mock-metrics tabular">
+            <div><dt>Последний</dt><dd>${latest.secondaryScore}${delta?`<small class="${delta>0?'gain':'loss'}">${delta>0?'+':''}${delta}</small>`:''}</dd></div>
+            <div><dt>Лучший</dt><dd>${best}</dd></div>
+            <div><dt>Цель</dt><dd>${target}</dd></div>
+          </dl>
+          <div class="mock-plot"></div>
+          <div class="mock-goal study-muted">${gap>0?(oge?`Целевая отметка — ${target}`:`До цели ещё ${gap} б.`):'Цель достигнута'}</div>`:
+          `<p class="study-muted">Цель — ${target} из ${ceiling}. Запишите первый результат, чтобы увидеть его на графике.</p>`}
+        <div class="mock-actions">
+          <button class="btn btn-primary" id="btn-add-mock">${ICONS.plus}Записать балл</button>
+          <button class="btn btn-soft" id="btn-show-scale">Шкала</button>
         </div>
-        <div style="font-size:12.5px; color:var(--text-secondary); margin-top:2px;">
-          ${latest ? `Первичный: ${latest.primaryScore} из ${latest.maxPrimary}` : 'Нет записей'}
-        </div>
-      </div>
-
-      <div class="card" style="padding:15px 17px;">
-        <div style="font-size:12px; color:var(--text-secondary); font-weight:600; text-transform:uppercase;">Личный рекорд</div>
-        <div class="tabular" style="font-size:29px; font-weight:750; letter-spacing:-0.03em; margin-top:4px;">
-          ${best ? best.secondaryScore : '—'}
-        </div>
-        <div style="font-size:12.5px; color:var(--text-secondary); margin-top:2px;">
-          ${best ? escapeHtml(best.source) : 'Из 100 тестовых'}
-        </div>
-      </div>
-
-      <div class="card" style="padding:15px 17px;">
-        <div style="font-size:12px; color:var(--text-secondary); font-weight:600; text-transform:uppercase;">Цель по предмету</div>
-        <div class="tabular" style="font-size:29px; font-weight:750; letter-spacing:-0.03em; margin-top:4px;">
-          ${target}+
-        </div>
-        <div style="font-size:12.5px; color:var(--text-secondary); margin-top:2px;">
-          ${
-            gapToGoal === null
-              ? 'Ждёт первого пробника'
-              : gapToGoal === 0
-                ? 'Цель достигнута!'
-                : `До цели ещё +${gapToGoal} б.`
-          }
-        </div>
-      </div>
-    </div>
-
-    <!-- Growth Chart Card -->
-    <div class="card" style="margin-bottom:20px; padding:18px 20px;">
-      <div style="display:flex; align-items:center; justify-content:space-between; margin-bottom:12px;">
-        <div>
-          <div style="font-size:16px; font-weight:650;">График роста вторичного балла</div>
-          <div style="font-size:12.5px; color:var(--text-secondary);">Пунктиром отмечен целевой уровень ${target} баллов</div>
-        </div>
-        <span class="micro-tag tabular">Вариантов: ${mocks.length}</span>
-      </div>
-
-      ${
-        mocks.length === 0
-          ? `
-        <div style="padding:28px 16px; text-align:center; color:var(--text-secondary); font-size:14px;">
-          Решили интерактивный пробник ФИПИ во вкладке <b>«Варианты ФИПИ»</b> или бумажный вариант из школы / СтатГрада? Сохраните его результат — приложение переведёт первичный балл в 100-балльную шкалу и построит кривую прогресса.
-        </div>
-      `
-          : renderMockGrowthSvg(mocks, activeSubject.color, target)
-      }
-    </div>
-
-    <!-- History Log -->
-    ${
-      mocks.length > 0
-        ? `
-      <div class="section-header" style="margin-top:8px;">
-        <h2 class="section-title">История вариантов</h2>
-      </div>
-      <div class="plan-list">
-        ${[...mocks]
-          .reverse()
-          .map(
-            (m) => `
-          <div class="plan-item" style="align-items:flex-start; justify-content:space-between;">
-            <div style="min-width:0; flex:1;">
-              <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
-                <span style="font-weight:650; font-size:15.5px;">${escapeHtml(m.source)}</span>
-                <span class="micro-tag tabular">${escapeHtml(m.date)}</span>
-                <span class="micro-tag tabular">Первичный: ${m.primaryScore}/${m.maxPrimary}</span>
+      </section>
+      ${latest?`<section class="mock-library">
+        <div class="mock-list-heading flow-row"><h2 class="section-title">История <span>${mocks.length}</span></h2></div>
+        <div class="card mock-log">
+          ${[...mocks].reverse().map(m=>`
+            <div class="mock-entry">
+              <div>
+                <strong>${escapeHtml(m.source)}</strong>
+                <div class="study-muted tabular">${escapeHtml(m.date.split('-').reverse().join('.'))} · Первичный балл ${m.primaryScore}/${m.maxPrimary}${oge && m.componentScore!=null?` · ${ogeScale(subject).component.label} ${m.componentScore}`:''}</div>
               </div>
-              ${
-                m.notes
-                  ? `<div style="font-size:13.5px; color:var(--text-secondary); margin-top:5px; line-height:1.4;">${escapeHtml(m.notes)}</div>`
-                  : ''
-              }
-            </div>
-
-            <div style="display:flex; align-items:center; gap:10px; flex-shrink:0;">
-              <span class="pill-badge tabular" style="background:${activeSubject.softBg}; color:${activeSubject.color}; font-size:14px; padding:5px 11px;">
-                ${m.secondaryScore} / 100
-              </span>
-              <button class="icon-btn" style="width:28px;height:28px;opacity:0.5;" data-del-mock="${escapeHtml(m.id)}" title="Удалить запись">
-                <span style="width:14px;height:14px;display:inline-flex;">${ICONS.trash}</span>
-              </button>
-            </div>
-          </div>
-        `
-          )
-          .join('')}
-      </div>
-    `
-        : ''
-    }
-  `;
-
-  mount.querySelectorAll('[data-del-mock]').forEach((btn) => {
-    btn.onclick = () => {
-      store.deleteMockExam(btn.getAttribute('data-del-mock'));
-      showToast('Пробник удалён');
-    };
+              <b class="tabular">${m.secondaryScore}<small> / ${ceiling}</small></b>
+              <button class="icon-btn" data-del-mock="${escapeHtml(m.id)}" aria-label="Удалить результат «${escapeHtml(m.source)}»">${ICONS.trash}</button>
+              ${m.notes?`<p class="study-muted">${escapeHtml(m.notes)}</p>`:''}
+            </div>`).join('')}
+        </div>
+      </section>`:''}
+    </div>`;
+  mount.querySelector('#btn-add-mock').onclick = ()=>openAddMockModal(subject);
+  mount.querySelector('#btn-show-scale').onclick = ()=>openScaleTableModal(subject);
+  mount.querySelectorAll('[data-del-mock]').forEach(btn=>btn.onclick=()=>{
+    if (!confirm('Удалить результат из истории и графика?')) return;
+    store.deleteMockExam(btn.dataset.delMock);
+    showToast('Результат удалён');
   });
+  const plot = mount.querySelector('.mock-plot');
+  if (plot) {
+    // Recompute the spacing of date labels when the screen rotates.
+    let width;
+    new ResizeObserver(([entry])=>{
+      const next = Math.floor(entry.contentRect.width);
+      if (!next || next===width) return;
+      width=next;
+      requestAnimationFrame(()=>{
+        if (plot.isConnected && next===width) plot.innerHTML=renderMockGrowthSvg(mocks,target,width,ceiling);
+      });
+    }).observe(plot);
+  }
 }
 
 function formatNumberRanges(nums = []) {
@@ -1270,86 +714,45 @@ function formatNumberRanges(nums = []) {
   return ranges.join(', ');
 }
 
-function renderMockGrowthSvg(mocks, color, targetScore) {
-  const W = 680;
-  const H = 210;
-  const padL = 36;
-  const padR = 26;
-  const padT = 22;
-  const padB = 34;
-  const plotW = W - padL - padR;
-  const plotH = H - padT - padB;
-
-  const scores = mocks.map((m) => m.secondaryScore);
-  const minY = Math.max(0, Math.min(40, ...scores) - 5);
-  const maxY = 100;
-
-  const yPos = (val) => padT + plotH - ((val - minY) / (maxY - minY)) * plotH;
-  const xPos = (i) =>
-    mocks.length === 1 ? padL + plotW / 2 : padL + (i / (mocks.length - 1)) * plotW;
-
-  const points = mocks.map((m, i) => ({
-    x: Math.round(xPos(i) * 10) / 10,
-    y: Math.round(yPos(m.secondaryScore) * 10) / 10,
-    score: m.secondaryScore,
-    label: m.date.slice(5).replace('-', '.')
+function renderMockGrowthSvg(mocks,target,width,ceiling) {
+  const height = 184, left = 31, right = width-19, top = 22, bottom = height-30;
+  const min = ceiling===5 ? 2 : Math.max(0,Math.min(40,target,...mocks.map(m=>m.secondaryScore))-5);
+  const y = score => bottom - (score-min)/(ceiling-min)*(bottom-top);
+  const n = mocks.length;
+  const step = (right-left)/Math.max(1,n-1);
+  const labelStep = Math.max(1,Math.ceil(54/step));
+  const points = mocks.map((m,i)=>({
+    x:n===1?(left+right)/2:left+i*step,
+    y:y(m.secondaryScore),score:m.secondaryScore,
+    date:m.date.slice(5).split('-').reverse().join('.')
   }));
-
-  const polylinePts = points.map((p) => `${p.x},${p.y}`).join(' ');
-  const areaPts =
-    points.length > 1
-      ? `${points[0].x},${padT + plotH} ${polylinePts} ${points[points.length - 1].x},${padT + plotH}`
-      : '';
-
-  const targetY = Math.round(yPos(Math.min(100, Math.max(minY, targetScore))) * 10) / 10;
-  const gridLevels = [50, 70, 85, 100].filter((lv) => lv >= minY);
-
-  return `
-    <div style="width:100%; overflow-x:auto;">
-      <svg viewBox="0 0 ${W} ${H}" style="width:100%; height:auto; display:block; overflow:visible;">
-        <defs>
-          <linearGradient id="mockGrad" x1="0" y1="0" x2="0" y2="1">
-            <stop offset="0%" stop-color="${color}" stop-opacity="0.22" />
-            <stop offset="100%" stop-color="${color}" stop-opacity="0.0" />
-          </linearGradient>
-        </defs>
-
-        ${gridLevels
-          .map((lv) => {
-            const gy = Math.round(yPos(lv) * 10) / 10;
-            return `
-              <line x1="${padL}" y1="${gy}" x2="${W - padR}" y2="${gy}" stroke="rgba(0,0,0,0.06)" stroke-width="1" />
-              <text x="${padL - 8}" y="${gy + 4}" text-anchor="end" font-size="11" fill="#98989D">${lv}</text>
-            `;
-          })
-          .join('')}
-
-        <!-- Target Dashed Line -->
-        <line x1="${padL}" y1="${targetY}" x2="${W - padR}" y2="${targetY}" stroke="${color}" stroke-opacity="0.45" stroke-width="1.5" stroke-dasharray="5 4" />
-
-        ${areaPts ? `<polygon points="${areaPts}" fill="url(#mockGrad)" />` : ''}
-        ${
-          points.length > 1
-            ? `<polyline points="${polylinePts}" fill="none" stroke="${color}" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" />`
-            : ''
-        }
-
-        ${points
-          .map(
-            (p) => `
-          <circle cx="${p.x}" cy="${p.y}" r="5.5" fill="#FFFFFF" stroke="${color}" stroke-width="3" />
-          <text x="${p.x}" y="${p.y - 11}" text-anchor="middle" font-size="12" font-weight="700" fill="#1D1D1F">${p.score}</text>
-          <text x="${p.x}" y="${H - 10}" text-anchor="middle" font-size="11" fill="#6E6E73">${escapeHtml(p.label)}</text>
-        `
-          )
-          .join('')}
-      </svg>
-    </div>
-  `;
+  const line = points.map(p=>`${p.x},${p.y}`).join(' ');
+  return `<svg viewBox="0 0 ${width} ${height}" role="img"
+    aria-label="Динамика баллов. Последний результат ${points.at(-1).score} из ${ceiling}. Пунктиром обозначена цель ${target}.">
+    <defs><linearGradient id="mockGrad" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="currentColor" stop-opacity=".17"/>
+      <stop offset="100%" stop-color="currentColor" stop-opacity="0"/>
+    </linearGradient></defs>
+    ${(ceiling===5?[2,3,4,5]:[min,50,70,85,100]).map(level=>`
+      <line x1="${left}" y1="${y(level)}" x2="${right}" y2="${y(level)}" stroke="var(--border-hairline)"/>
+      <text x="${left-7}" y="${y(level)+4}" text-anchor="end">${level}</text>`).join('')}
+    <line x1="${left}" y1="${y(target)}" x2="${right}" y2="${y(target)}" stroke="currentColor" stroke-dasharray="5 4" stroke-opacity=".7" stroke-width="1.5"/>
+    ${n>1?`<polygon points="${left},${bottom} ${line} ${right},${bottom}" fill="url(#mockGrad)"/>
+      <polyline points="${line}" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"/>`:''}
+    ${points.map((p,i)=>{
+      const label = (n-1-i)%labelStep===0;
+      return `<g><title>${escapeHtml(p.date)} · ${p.score}</title>
+        <circle cx="${p.x}" cy="${p.y}" r="${label?4:2}" stroke="currentColor" stroke-width="2.5" fill="var(--bg-card)"/>
+        ${label?`<text class="mock-point" x="${p.x}" y="${p.y-10}" text-anchor="middle">${p.score}</text>
+          <text x="${p.x}" y="${height-7}" text-anchor="middle">${escapeHtml(p.date)}</text>`:''}</g>`;
+    }).join('')}
+  </svg>`;
 }
 
 function openAddMockModal(subject) {
   const maxP = getMaxPrimaryForSubject(subject.id, subject.maxPrimary);
+  const oge=store.isOge;
+  const component=oge && ogeScale(subject).component;
   const defaultPrimary = Math.round(maxP * 0.65);
   const todayStr = new Date().toISOString().slice(0, 10);
 
@@ -1357,54 +760,53 @@ function openAddMockModal(subject) {
     const updatePreview = () => {
       const pVal = Number(sheet.querySelector('#mk-primary').value) || 0;
       const clamped = Math.max(0, Math.min(maxP, pVal));
-      const sec = convertPrimaryToSecondary(subject.id, clamped, maxP);
+      const part=sheet.querySelector('#mk-component');
+      if (part) {
+        part.min=Math.max(0,clamped-(maxP-component.max));
+        part.max=Math.min(component.max,clamped);
+      }
+      const sec = oge ? ogeGrade(subject,clamped,part?.value) : convertPrimaryToSecondary(subject.id, clamped, maxP);
       const badge = sheet.querySelector('#mk-secondary-preview');
-      if (badge) badge.textContent = `${sec} из 100`;
+      if (badge) badge.textContent = oge ? (sec && (!part || part.validity.valid) ? `Отметка ≈ ${sec}` : "ОГЭ") : `${sec} из 100`;
     };
 
-    sheet.innerHTML = `
-      <div style="display:flex; align-items:center; justify-content:space-between; margin-bottom:14px;">
-        <h3 style="margin:0; font-size:19px;">Записать результат · ${escapeHtml(subject.shortName || subject.name)}</h3>
-        <button class="btn btn-soft btn-sm" id="mk-cancel">Отмена</button>
+    sheet.innerHTML = `${mockSheetHeader('Записать результат')}
+      <div class="mock-score-preview flow-row">
+        <span>${escapeHtml(subject.name)}</span><strong id="mk-secondary-preview" class="tabular"></strong>
       </div>
-
-      <div style="background:${subject.softBg}; border-radius:16px; padding:14px 16px; margin-bottom:14px; display:flex; align-items:center; justify-content:space-between;">
-        <div>
-          <div style="font-size:12px; font-weight:600; color:${subject.color}; text-transform:uppercase;">Тестовый балл ЕГЭ</div>
-          <div style="font-size:13px; color:var(--text-secondary);">Пересчитывается автоматически по шкале</div>
-        </div>
-        <div id="mk-secondary-preview" class="tabular" style="font-size:26px; font-weight:800; color:${subject.color};">
-          ${convertPrimaryToSecondary(subject.id, defaultPrimary, maxP)} из 100
-        </div>
-      </div>
-
-      <div style="display:grid; grid-template-columns:1fr 1fr; gap:10px;">
-        <div class="form-group">
-          <label class="form-label">Первичный балл (0–${maxP})</label>
-          <input class="ege-input tabular" type="number" id="mk-primary" min="0" max="${maxP}" value="${defaultPrimary}" />
-        </div>
-        <div class="form-group">
-          <label class="form-label">Дата написания</label>
+      <div class="mock-score-inputs">
+        <label class="form-group form-label">Первичный балл (0–${maxP})
+          <input class="ege-input tabular" type="number" inputmode="numeric" id="mk-primary" required min="0" max="${maxP}" value="${defaultPrimary}" />
+        </label>
+        <label class="form-group form-label">Дата
           <input class="ege-input" type="date" id="mk-date" value="${todayStr}" />
-        </div>
+        </label>
       </div>
-
+      ${component?`<label class="form-group form-label">${component.label} · из ${component.max}
+        <input required id="mk-component" class="ege-input" type="number" inputmode="numeric" placeholder="Из общей суммы">
+        <small class="study-muted">${component.hint}</small>
+      </label>`:''}
       <div class="form-group">
-        <label class="form-label">Источник / Вариант</label>
+        <label for="mk-source" class="form-label">Источник или вариант</label>
         <input class="ege-input" id="mk-source" placeholder="Например: ФИПИ, СтатГрад, Ященко Вар. 9" />
       </div>
 
       <div class="form-group">
-        <label class="form-label">Заметки и точки роста (где потеряны баллы)</label>
+        <label for="mk-notes" class="form-label">Заметки</label>
         <textarea class="ege-input" id="mk-notes" rows="2" placeholder="Например: вычислительная ошибка в 15, не успел 18б"></textarea>
       </div>
 
       <button class="btn btn-primary" id="mk-save" style="width:100%;">Сохранить в статистику</button>
     `;
 
+    sheet.querySelector('#mk-component')?.addEventListener('input',updatePreview);
     sheet.querySelector('#mk-primary').addEventListener('input', updatePreview);
-    sheet.querySelector('#mk-cancel').onclick = close;
+    updatePreview();
+    sheet.querySelector('[data-close]').onclick = close;
     sheet.querySelector('#mk-save').onclick = () => {
+      const part=sheet.querySelector('#mk-component');
+      if (!sheet.querySelector('#mk-primary').reportValidity() || (part && !part.reportValidity())) return;
+      const componentScore=part ? Number(part.value) : undefined;
       const primaryScore = Number(sheet.querySelector('#mk-primary').value);
       const date = sheet.querySelector('#mk-date').value;
       const source = sheet.querySelector('#mk-source').value.trim() || 'Тренировочный вариант';
@@ -1416,16 +818,29 @@ function openAddMockModal(subject) {
         subjectId: subject.id,
         date,
         source,
-        primaryScore,
+        primaryScore,componentScore,
         notes
       });
-      showToast(`Пробник сохранён: ${entry.secondaryScore} баллов из 100`);
+      showToast(oge ? `Пробник сохранён · отметка ≈ ${entry.secondaryScore}` : `Пробник сохранён: ${entry.secondaryScore} баллов из 100`);
     };
   });
 }
 
 function openScaleTableModal(subject) {
   const maxP = getMaxPrimaryForSubject(subject.id, subject.maxPrimary);
+  if (store.isOge) return openModal((sheet,close)=>{
+    const {thresholds,component}=ogeScale(subject);
+    const starts=[0,...thresholds];
+    sheet.innerHTML=`${mockSheetHeader('ОГЭ · '+subject.name)}
+      <p class="study-muted">Ориентир по рекомендациям 2026 года. Максимум за работу 2027 года — ${maxP} б. Пороги могут измениться.</p>
+      <table class="adv-table" style="width:100%"><thead><tr><th>Отметка</th><th>Первичные баллы</th></tr></thead>
+      <tbody>${starts.map((start,i)=>{
+        const end=(starts[i+1] || maxP+1)-1;
+        return `<tr><td><b>${i+2}</b></td><td>${start===end?start:start+'–'+end}</td></tr>`;
+      }).join('')}</tbody></table>
+      <p class="study-muted">${component?.hint || ''}</p>`;
+    sheet.querySelector('[data-close]').onclick=close;
+  });
   const preset = EGE_SCALES[subject.id];
   const rows = [];
   for (let p = maxP; p >= 0; p--) {
@@ -1433,11 +848,7 @@ function openScaleTableModal(subject) {
   }
 
   openModal((sheet, close) => {
-    sheet.innerHTML = `
-      <div style="display:flex; align-items:center; justify-content:space-between; margin-bottom:10px;">
-        <h3 style="margin:0; font-size:18px;">Шкала перевода · ${escapeHtml(subject.name)}</h3>
-        <button class="btn btn-soft btn-sm" id="sc-close">Закрыть</button>
-      </div>
+    sheet.innerHTML = `${mockSheetHeader('Шкала перевода · '+subject.name)}
       <p style="margin:0 0 12px; font-size:13px; color:var(--text-secondary);">
         ${preset ? 'Ориентировочная шкала ФИПИ: первичный балл → тестовый балл из 100.' : 'Пропорциональная 100-балльная шкала предмета.'}
       </p>
@@ -1464,6 +875,6 @@ function openScaleTableModal(subject) {
         </table>
       </div>
     `;
-    sheet.querySelector('#sc-close').onclick = close;
+    sheet.querySelector('[data-close]').onclick = close;
   });
 }

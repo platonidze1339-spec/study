@@ -1,6 +1,7 @@
+import { examContext, examLabel, fullOgeMatch, ogeGrade, ogeScale } from '../utils/oge.js';
 import { blockText } from '../utils/noteBlocks.js';
 import { draftId, dropDrafts, saveTestDraft } from '../utils/practice.js';
-import { addStudyButton } from '../utils/generate.js';
+import { addStudyButton, validateStudyResult } from '../utils/generate.js';
 import { store } from '../store/db.js';
 import {
   ICONS,
@@ -38,6 +39,111 @@ export function warmupTest(subject, tests, limit = 5) {
     title:'Разминка · '+subject.name, questions} : null;
 }
 
+export function moduleFinalId(subject, name) {
+  return 'final_' + JSON.stringify([subject.id, name, subject.topics.filter(t=>t.module===name).map(t=>t.id).sort()]);
+}
+
+export function buildModulePrompt(subject,name) {
+  const topics=subject.topics.filter(t=>t.module===name).map(({id,title})=>({topicId:id,title}));
+  return `Составь итоговую контрольную по предмету «${subject.name}», модуль «${name || 'Основной план'}», для подготовки к ${examContext(subject)}
+Темы и подтемы модуля — ${JSON.stringify(topics)}.
+Охвати каждую тему хотя бы одним вопросом. Распредели задания равномерно, проверяй и знание, и применение материала. У каждого вопроса укажи точный topicId из списка. Не придумывай идентификаторы.
+Верни только JSON вида {"subjectId":${JSON.stringify(subject.id)},"title":"Название варианта","questions":[{"topicId":${JSON.stringify(topics[0].topicId)},"type":"single","prompt":"Вопрос","points":1,"options":["А","Б","В","Г"],"correctIndex":0,"explanation":"Разбор ответа"}]}.
+Чередуй типы вопросов. В каждом задании укажи topicId, type, prompt, points, explanation и поля только для выбранного типа.
+single — options и correctIndex (индекс с нуля).
+multiple — options и correctIndices (массив индексов с нуля).
+text — acceptedAnswers (массив строк с допустимыми краткими ответами).
+matching — leftItems, rightOptions и correctOrder (номер варианта для каждого элемента слева, начиная с 1).
+sequence — items в перемешанном порядке и correctSequence (массив номеров с 1 в верном порядке, до 9 элементов).
+self_check — rubric (массив строк с критериями и эталонным ответом).
+Приводи необходимый отрывок текста в passage самого вопроса. Формулы пиши в LaTeX внутри $...$. Проверь ответы и баллы.`;
+}
+
+export function checkModuleSet(subject,name,data,count) {
+  const topics=subject.topics.filter(t=>t.module===name);
+  if(!topics.length || topics.some(t=>!t.completed))throw Error('Сначала завершите все темы модуля.');
+  if(data?.subjectId!=null && data.subjectId!==subject.id)throw Error('Ответ относится к другому предмету.');
+  const list=data?.questions;
+  const max=Math.max(30,topics.length);
+  if(!Array.isArray(list) || !list.length || list.length>max)
+    throw Error('В questions должно быть от '+topics.length+' до '+max+' заданий.');
+  const topicIds=new Set(topics.map(t=>t.id));
+  const covered=new Set();
+  // Keep the source of each question under app control, even on JSON import.
+  const fields={
+    single:['options','correctIndex'],multiple:['options','correctIndices'],text:['acceptedAnswers'],
+    matching:['leftItems','rightOptions','correctOrder'],sequence:['items','correctSequence'],self_check:['rubric']
+  };
+  const questions=list.map((q,i)=>{
+    if(!topicIds.has(q?.topicId))throw Error('Вопрос '+(i+1)+' · укажите topicId из этого модуля.');
+    covered.add(q.topicId);
+    if(typeof q.type!=='string' || !Object.hasOwn(fields,q.type))throw Error('Вопрос '+(i+1)+' · неизвестный тип задания.');
+    const item={topicId:q.topicId,type:q.type,prompt:q.prompt,points:q.points};
+    for(const field of fields[q.type])item[field]=q[field];
+    for(const field of ['passage','hint','explanation'])if(typeof q[field]==='string')item[field]=q[field];
+    return item;
+  });
+  const missing=topics.filter(t=>!covered.has(t.id));
+  if(missing.length)throw Error('Нет заданий по темам — '+missing.map(t=>t.title).join(', ')+'.');
+  const checked=validateStudyResult({title:data.title,questions},count ?? questions.length);
+  for(const q of checked.questions) {
+    if(q.options && (q.options.length<2 || new Set(q.options.map(s=>s.trim())).size!==q.options.length))
+      throw Error('Укажите как минимум два разных варианта ответа без повторов.');
+    if(q.correctIndices && new Set(q.correctIndices).size!==q.correctIndices.length)
+      throw Error('В correctIndices повторяются номера верных ответов.');
+    if(q.type==='sequence' && (q.items.length<2 || q.items.length>9))throw Error('Для последовательности нужно 2–9 элементов.');
+    if(q.type==='matching')q.correctOrder=q.correctOrder.map(Number);
+    if(q.type==='sequence')q.correctSequence=q.correctSequence.map(Number);
+  }
+  return {title:checked.title,questions:checked.questions};
+}
+
+export function moduleFinalFromSet(subject,name,set) {
+  const titles=new Map(subject.topics.map(t=>[t.id,t.title]));
+  return {
+    id:moduleFinalId(subject,name),subjectId:subject.id,isModuleFinal:true,variantId:set.id,
+    title:'Итоговая контрольная · '+(name || 'Основной план')+' · '+set.title,
+    questions:normalizeQuestionList(set.questions).map(q=>({...q,_originSubjectId:subject.id,
+      _originTopicId:q.topicId,_originTopicTitle:titles.get(q.topicId),_originTestId:set.id,_originQuestionId:q.id}))
+  };
+}
+
+// Draw in rounds so that every topic gets a question before any gets a second.
+export function buildModuleFinal(subject, name, source=store) {
+  const topics = subject.topics.filter(t=>t.module===name);
+  if (!topics.length || topics.some(t=>!t.completed)) return null;
+  const id = moduleFinalId(subject,name);
+  const pools = topics.map(topic=>{
+    const pool = source.getTestsForTopic(subject.id,topic.id).flatMap(test=>
+      normalizeQuestionList(test.questions,test).map(q=>({...q,_originTestId:test.id})));
+    if (!pool.length) {
+      for (const card of source.getFlashcards(topic.id)) {
+        pool.push({id:card.id, type:'self_check', prompt:card.front, rubric:[card.back],
+          points:1, _originTestId:'cards_'+topic.id});
+      }
+    }
+    if (!pool.length) pool.push({id:topic.id,type:'self_check',points:2,
+      prompt:'Объясните тему «'+topic.title+'» своими словами. Приведите пример и объясните его связь с темой.',
+      rubric:['1 балл за верное объяснение ключевого понятия или события.',
+        '1 балл за точный пример с объяснением. Сверьтесь с конспектом или учебником.'],
+      _originTestId:'recall_'+topic.id});
+    return pool.map(q=>({...q,_originSubjectId:subject.id,_originTopicId:topic.id,
+      _originTopicTitle:topic.title,_originQuestionId:q.id}));
+  });
+  const questions = [];
+  const limit = Math.max(20,topics.length);
+  while (pools.length && questions.length < limit) {
+    for (let i=pools.length-1;i>=0 && questions.length<limit;i--) {
+      const pool = pools[i];
+      const [q] = pool.splice(Math.floor(Math.random()*pool.length),1);
+      questions.push({...q,id:'final_'+questions.length});
+      if (!pool.length) pools.splice(i,1);
+    }
+  }
+  return {id,subjectId:subject.id,isModuleFinal:true,
+    title:'Итоговая контрольная · '+(name || 'Основной план'),questions};
+}
+
 export function normalizeQuestionList(rawQuestions = [], testMeta = {}) {
   const seenIds = new Set();
   const topPassage = String(testMeta?.passage ?? testMeta?.sourceText ?? '').trim();
@@ -59,6 +165,7 @@ export function normalizeQuestionList(rawQuestions = [], testMeta = {}) {
     const points = Number(q.points);
     q.points = Number.isSafeInteger(points) && points > 0 && points <= 100 ? points : 1;
 
+    if (!q.egeNumber && q.ogeNumber!=null) q.egeNumber=String(q.ogeNumber).trim();
     if (!q.egeNumber && (q.taskNumber != null || q.number != null)) {
       q.egeNumber = String(q.taskNumber ?? q.number).trim();
     } else if (!q.egeNumber && testMeta?.targetEgeNumber) {
@@ -238,6 +345,7 @@ export function renderTopicTestsView(mount, subject, topic, options = {}) {
   const topicsById = new Map(subject.topics.map(t => [t.id, t]));
   const subjectMistakes = (store.state.mistakes || []).filter((m) => m.subjectId === subject.id);
   const canRunSubjectBlitz = Boolean(store.buildClosedTopicsBlitzTest(subject.id, 1));
+  const canRunFinal = options.offerFinal && subject.topics.every(t=>t.module!==topic.module || t.completed);
 
   mount.innerHTML = `
     <div style="display:flex; align-items:center; justify-content:space-between; gap:10px; margin-bottom:14px; flex-wrap:wrap;">
@@ -249,6 +357,7 @@ export function renderTopicTestsView(mount, subject, topic, options = {}) {
       </div>
 
       <div style="display:flex; gap:7px; flex-wrap:wrap;">
+        ${canRunFinal?'<button class="btn btn-soft-blue btn-sm" data-module-final>Итоговая контрольная</button>':''}
         ${
           canRunSubjectBlitz
             ? `<button class="btn btn-soft-blue btn-sm" id="btn-run-subj-blitz" title="Случайные вопросы по уже закрытым темам предмета">
@@ -363,11 +472,11 @@ export function renderTopicTestsView(mount, subject, topic, options = {}) {
       delete data.fipiKind;
       data.questions = normalizeQuestionList(data.questions,data);
       store.addCustomTestFromCode(data);
-      renderTopicTestsView(mount,subject,topic);
+      renderTopicTestsView(mount,subject,topic,options);
       showToast('Тест добавлен в тему');
     }
   }), {prompt:()=>buildAiTestPrompt(subject,topic),paste:mount.querySelector('#btn-paste-test-code'),manual:()=>openManualTest(subject,topic)});
-  const openPasteHandler = () => openPasteCodeTestModal(mount, subject, topic);
+  const openPasteHandler = () => openPasteCodeTestModal(mount, subject, topic, options);
   mount.querySelector('#btn-paste-test-code')?.addEventListener('click', openPasteHandler);
 
   bindClearMistakes(mount, subject);
@@ -375,6 +484,7 @@ export function renderTopicTestsView(mount, subject, topic, options = {}) {
     renderTopicTestsView(mount, subject, topic, { runMistakes: true });
   });
 
+  mount.querySelector('[data-module-final]')?.addEventListener('click',()=>options.offerFinal(topic.module));
   mount.querySelector('#btn-run-subj-blitz')?.addEventListener('click', () => {
     renderTopicTestsView(mount, subject, topic, { runBlitz: true });
   });
@@ -383,7 +493,7 @@ export function renderTopicTestsView(mount, subject, topic, options = {}) {
     btn.addEventListener('click', () => {
       if (!confirm('Удалить тест и его незавершённые попытки?')) return;
       store.deleteCustomTest(btn.getAttribute('data-del-test'));
-      renderTopicTestsView(mount, subject, topic);
+      renderTopicTestsView(mount, subject, topic,options);
       showToast('Тест удалён');
     });
   });
@@ -395,7 +505,8 @@ export function renderTopicTestsView(mount, subject, topic, options = {}) {
       const testObj = tests.find((x) => x.id === tid);
       if (testObj) {
         renderActiveTestRunner(mount, subject, topicsById.get(testObj.topicId), testObj, mode, {
-          onExit: () => renderTopicTestsView(mount, subject, topic),
+          offerFinal:options.offerFinal,
+          onExit: () => renderTopicTestsView(mount, subject, topic,options),
           onDrillMistakes: () => renderTopicTestsView(mount, subject, topic, { runMistakes: true })
         });
       }
@@ -408,6 +519,10 @@ export function renderActiveTestRunner(mount, subject, topic, testObj, mode = 'p
   const draft = store.state.testDrafts?.find(d=>d.id===id);
   if (draft?.session) testObj = draft.session;
   const questions = normalizeQuestionList(testObj.questions || [], testObj);
+  const oge = examLabel(subject)==='ОГЭ';
+  const fullOge = oge && testObj.fipiKind==='full_mock' && fullOgeMatch(subject,questions);
+  const russianOge = fullOge && ogeScale(subject).key==='russian';
+  let literacy=0, accuracy=0;
   if (!questions.length) return showToast('В тесте нет заданий');
   const exitCallback =
     typeof runnerOpts.onExit === 'function'
@@ -714,11 +829,38 @@ export function renderActiveTestRunner(mount, subject, topic, testObj, mode = 'p
         goTo(questions.indexOf(skipped[0]));
         return;
       }
-      isFinished = true;
-      dropDrafts(store.state, d=>d.id===id);
-      saveAttemptAndMistakes();
-      drawFull();
-      mount.scrollIntoView({block:'start'});
+      const finish=()=>{
+        isFinished = true;
+        dropDrafts(store.state, d=>d.id===id);
+        saveAttemptAndMistakes();
+        drawFull();
+        mount.scrollIntoView({block:'start'});
+      };
+      if (!russianOge) return finish();
+      openModal((sheet,close)=>{
+        sheet.innerHTML=`<h3>Изложение и сочинение</h3>
+          <p class="study-muted">Оцените обе работы вместе. Если суммарно написано меньше 140 слов, за оба критерия поставьте 0.</p>
+          <form>
+            <label class="form-group form-label">Грамотность · ГК1–ГК4 (0–12)
+              <input required class="ege-input" name="literacy" type="number" inputmode="numeric" min="0" max="12">
+              <small>Орфография, пунктуация, грамматика и речь — до 3 баллов за каждую.</small>
+            </label>
+            <label class="form-group form-label">Фактическая точность · ФК1
+              <select class="ege-input" name="accuracy"><option value="0">0 · Есть ошибки или мало слов</option><option value="1">1 · Нет ошибок</option></select>
+            </label>
+            <div class="study-actions"><button type="button" class="btn btn-soft">Назад</button>
+              <button type="submit" class="btn btn-primary">Подвести итог</button></div>
+          </form>`;
+        sheet.querySelector('button').onclick=close;
+        sheet.querySelector('form').onsubmit=e=>{
+          e.preventDefault();
+          const fields=new FormData(e.target);
+          literacy=Number(fields.get('literacy'));
+          accuracy=Number(fields.get('accuracy'));
+          close();
+          finish();
+        };
+      });
     };
   };
 
@@ -912,7 +1054,7 @@ export function renderActiveTestRunner(mount, subject, topic, testObj, mode = 'p
             <span class="tabular" style="font-size:12.5px; font-weight:600; color:var(--text-secondary);">
               из ${questions.length}
             </span>
-            ${q.egeNumber ? `<span class="micro-tag current-tag">ЕГЭ № ${escapeHtml(q.egeNumber)}</span>` : ''}
+            ${q.egeNumber ? `<span class="micro-tag current-tag">${store.examLabel} № ${escapeHtml(q.egeNumber)}</span>` : ''}
             ${
               q._originTopicTitle
                 ? `<span class="micro-tag">${escapeHtml(q._originSubjectName ? `${q._originSubjectName} · ` : '')}${escapeHtml(q._originTopicTitle)}</span>`
@@ -1002,8 +1144,8 @@ export function renderActiveTestRunner(mount, subject, topic, testObj, mode = 'p
   let summary = null;
 
   function saveAttemptAndMistakes() {
-    let earned = 0;
-    let maxPoints = 0;
+    let earned = literacy + accuracy;
+    let maxPoints = russianOge ? 13 : 0;
     const wrongQuestions = [];
     const perQuestion = [];
     const topicPerformance = new Map();
@@ -1067,7 +1209,10 @@ export function renderActiveTestRunner(mount, subject, topic, testObj, mode = 'p
     const left = store.state.mistakes.filter(m => mixed ? questions.some(q=>q._mistakeKey===m.key) : m.subjectId === subject.id).length;
     const correct = summary.perQuestion.filter(x => x.res.isCorrect).length;
 
-    const isFipiVariant = testObj.fipiKind === 'full_mock' || testObj.fipiKind === 'block_mock';
+    const isFipiVariant = oge ? fullOge : testObj.fipiKind === 'full_mock' || testObj.fipiKind === 'block_mock';
+    const componentScore = russianOge ? literacy : fullOge && ogeScale(subject).key==='math'
+      ? summary.perQuestion.reduce((sum,{q,res})=>sum+([15,16,17,18,19,23,24,25].includes(+q.egeNumber)?res.earned:0),0)
+      : undefined;
     const subjMaxP = getMaxPrimaryForSubject(subject.id, subject.maxPrimary);
     const isFullScaleMatch = testObj.fipiKind === 'full_mock' || summary.maxPoints === subjMaxP;
     const projectedPrimary = isFullScaleMatch
@@ -1076,7 +1221,7 @@ export function renderActiveTestRunner(mount, subject, topic, testObj, mode = 'p
         ? Math.round((summary.earned / summary.maxPoints) * subjMaxP)
         : 0;
     const secondaryScore = isFipiVariant
-      ? convertPrimaryToSecondary(subject.id, projectedPrimary, subjMaxP)
+      ? oge ? ogeGrade(subject,projectedPrimary,componentScore) : convertPrimaryToSecondary(subject.id, projectedPrimary, subjMaxP)
       : null;
 
     mount.innerHTML = `
@@ -1095,11 +1240,14 @@ export function renderActiveTestRunner(mount, subject, topic, testObj, mode = 'p
           secondaryScore !== null
             ? `<div style="margin:12px auto 4px; padding:10px 14px; border-radius:14px; background:${subject.softBg}; display:inline-flex; align-items:center; gap:10px; flex-wrap:wrap; justify-content:center;">
                 <span style="font-size:13px; font-weight:600; color:${subject.color};">
-                  ${isFullScaleMatch ? 'Тестовый балл ЕГЭ (шкала ФИПИ):' : 'Прогноз на 100-балльную шкалу ФИПИ:'}
+                  ${oge ? 'Ориентировочная отметка ОГЭ (пороги 2026 г.)' : isFullScaleMatch ? 'Тестовый балл ЕГЭ (шкала ФИПИ):' : 'Прогноз на 100-балльную шкалу ФИПИ:'}
                 </span>
-                <span class="tabular" style="font-size:20px; font-weight:800; color:${subject.color};">${secondaryScore} / 100</span>
+                <span class="tabular" style="font-size:20px; font-weight:800; color:${subject.color};">${secondaryScore} / ${oge?5:100}</span>
               </div>`
             : ''
+        }
+        ${
+          componentScore!=null ? `<p class="study-muted">${russianOge?`Грамотность · ${literacy}/12 · Фактическая точность · ${accuracy}/1`:`Геометрия · ${componentScore}/11`}<br>${ogeScale(subject).component.hint}</p>` : ''
         }
         ${
           summary.refreshedTopicsCount > 0
@@ -1115,7 +1263,7 @@ export function renderActiveTestRunner(mount, subject, topic, testObj, mode = 'p
             ? `<div data-drill-status style="font-size:13px; color:var(--ios-red); margin-top:6px;">
                 На повторение в банк ошибок · ${summary.wrongCount}
               </div>`
-            : `<div style="font-size:13px; color:var(--ios-green); margin-top:6px;">Идеально! Ошибок нет.</div>`
+            : `<div style="font-size:13px; color:var(--ios-green); margin-top:6px;">${summary.earned===summary.maxPoints?'Идеально! Ошибок нет.':'Все задания решены. Проверьте общие критерии.'}</div>`
         }
 
         <div style="display:flex; gap:10px; justify-content:center; margin-top:18px; flex-wrap:wrap;">
@@ -1126,7 +1274,7 @@ export function renderActiveTestRunner(mount, subject, topic, testObj, mode = 'p
           ${
             isFipiVariant
               ? `<button class="btn btn-primary" id="btn-log-mock-score">
-                  Записать в график (${secondaryScore} / 100 б.)
+                  Записать в график (${secondaryScore} / ${oge?5:100})
                 </button>`
               : ''
           }
@@ -1144,7 +1292,7 @@ export function renderActiveTestRunner(mount, subject, topic, testObj, mode = 'p
           ({ q, res }, idx) => `
         <div class="question-card" style="padding:16px 18px;">
           <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:6px;">
-            <span style="font-weight:700; font-size:14px;">Вопрос № ${idx + 1}${q.egeNumber ? ' · ЕГЭ № ' + escapeHtml(q.egeNumber) : ''}</span>
+            <span style="font-weight:700; font-size:14px;">Вопрос № ${idx + 1}${q.egeNumber ? ' · '+store.examLabel+' № ' + escapeHtml(q.egeNumber) : ''}</span>
             <span class="pill-badge tabular" style="background:${res.isCorrect ? 'var(--ios-green-soft)' : res.isPartial ? 'var(--ios-amber-soft)' : 'var(--ios-red-soft)'}; color:${res.isCorrect ? 'var(--ios-green)' : res.isPartial ? 'var(--ios-amber)' : 'var(--ios-red)'};">
               ${res.earned} / ${res.maxPoints} б.
             </span>
@@ -1193,22 +1341,23 @@ export function renderActiveTestRunner(mount, subject, topic, testObj, mode = 'p
         .map(({ q }, i) => (q.egeNumber ? `№${q.egeNumber}` : `в.${i + 1}`));
       const autoNotes = lostNums.length
         ? `Потеряны баллы: ${lostNums.join(', ')}${!isFullScaleMatch ? ` (блочный вариант ${summary.earned}/${summary.maxPoints})` : ''}`
-        : `Без единой ошибки (${summary.earned}/${summary.maxPoints})`;
+        : `${summary.earned===summary.maxPoints?'Без единой ошибки':'Снижены баллы за общие критерии'} (${summary.earned}/${summary.maxPoints})`;
       const entry = store.addMockExam({
         subjectId: subject.id,
         date: new Date().toISOString().slice(0, 10),
         source: testObj.title || 'Пробник ФИПИ',
-        primaryScore: projectedPrimary,
+        primaryScore: projectedPrimary, componentScore,
         notes: autoNotes
       }, true);
       btn.disabled = true;
-      btn.textContent = `В графике: ${entry.secondaryScore} б. ✓`;
-      showToast(`Записано в статистику пробников: ${entry.secondaryScore} из 100`);
+      btn.textContent = `В графике: ${entry.secondaryScore} ${oge?'из 5':'б.'} ✓`;
+      showToast(`Записано в статистику пробников: ${entry.secondaryScore} из ${oge?5:100}`);
     });
 
     mount.querySelector('#btn-mark-topic-done')?.addEventListener('click', () => {
       store.toggleTopicCompleted(subject.id, topic.id);
       showToast('Тема закрыта и поставлена на интервальное повторение!');
+      if(topic.completed)runnerOpts.offerFinal?.(topic.module);
     });
   }
 
@@ -1292,7 +1441,7 @@ function openManualTest(subject,topic) {
 function buildAiTestPrompt(subject, topic) {
   const tid = topic?.id || 'topic-01';
   const tTitle = topic?.title || 'Тема';
-  return `Создай кодовый тест по предмету «${subject.name}» для темы «${tTitle}».
+  return `Подготовка к ${examContext(subject)} Создай кодовый тест по предмету «${subject.name}» для темы «${tTitle}».
 Верни ТОЛЬКО валидный JSON-объект (без комментариев и лишнего текста) строго следующей структуры (у каждого вопроса должен быть уникальный id: "q1", "q2", "q3"...; индексы correctIndex и correctIndices считаются с НУЛЯ):
 
 {
@@ -1302,7 +1451,7 @@ function buildAiTestPrompt(subject, topic) {
   "title": "Название теста",
   "description": "Краткое описание",
   "estimatedMinutes": 10,
-  "tags": ["ЕГЭ", "Практика"],
+  "tags": ["${examLabel(subject)}", "Практика"],
   "questions": [
     {
       "id": "q1",
@@ -1330,7 +1479,7 @@ function buildAiTestPrompt(subject, topic) {
 [ВСТАВЬ СЮДА ТЕКСТ ЗАДАНИЙ ИЛИ ОСТАВЬ ПУСТЫМ]`;
 }
 
-function openPasteCodeTestModal(mount, subject, topic) {
+function openPasteCodeTestModal(mount, subject, topic, options) {
   openModal((sheet, close) => {
     sheet.innerHTML = `
       <div style="display:flex; align-items:center; justify-content:space-between; margin-bottom:12px;">
@@ -1367,7 +1516,7 @@ function openPasteCodeTestModal(mount, subject, topic) {
 
         store.addCustomTestFromCode(parsed);
         close();
-        renderTopicTestsView(mount, subject, topic);
+        renderTopicTestsView(mount, subject, topic, options);
         showToast(`Тест «${parsed.title}» добавлен!`);
       } catch (err) {
         showToast(`Ошибка чтения кода: ${err.message}`);
