@@ -36,6 +36,17 @@ const FORMULA_SNIPPETS = [
   { label: 'Логарифм', tex: '\\log_{2}(x + 1) \\ge 3' }
 ];
 
+// Pick the higher-contrast foreground for each user-defined sRGB marker.
+function noteMarkerStyle([key,,color]) {
+  const [r,g,b] = color.slice(1).match(/../g).map(hex => {
+    const v = parseInt(hex,16) / 255;
+    return v <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4;
+  });
+  const luminance = 0.2126*r + 0.7152*g + 0.0722*b;
+  const ink = (luminance + 0.05) ** 2 >= 0.0525 ? '#000' : '#fff';
+  return '--mark-'+key+':'+color+';--ink-'+key+':'+ink;
+}
+
 export function renderTopicNotesEditor(mount, subject, topic, nav, noteIndex) {
   let note = store.getTopicNote(topic.id);
   let activeBlockId = note?.blocks?.at(-1)?.id || null;
@@ -241,7 +252,7 @@ export function renderTopicNotesEditor(mount, subject, topic, nav, noteIndex) {
       <div class="nb-work${outline?' with-outline':''}${reference?' with-source':''}">
         ${outline?'<aside class="nb-outline"></aside>':''}
         ${reference?'<div class="nb-source"></div>':''}
-        <div class="editor-shell ${side?'editor-side':''} nb-${mode}" id="editor-paste-zone" style="${settings.markers.map(([k,,color])=>'--mark-'+k+':'+color).join(';')}">
+        <div class="editor-shell ${side?'editor-side':''} nb-${mode}" id="editor-paste-zone" style="${settings.markers.map(noteMarkerStyle).join(';')}">
           ${toolbar()}
           <div class="editor-blocks" id="editor-canvas">${sectionLayout().map(renderSection).join('')}</div>
           <div class="editor-footer">${writing()?`<span>${blockCount()}</span><button id="btn-clear-note">Очистить конспект темы</button>`:
@@ -1114,7 +1125,7 @@ function renderFormulaBlockHtml(b, isEditing) {
           <div style="display:flex; gap:5px; flex-wrap:wrap; margin-bottom:8px;">
             ${FORMULA_SNIPPETS.map(
               (sn) => `
-              <button type="button" class="tool-btn" style="height:26px; font-size:11.5px; background:#fff;"
+              <button type="button" class="tool-btn" style="height:26px; font-size:11.5px; background:var(--bg-card);"
                 data-target-fid="${b.id}" data-insert-tex="${escapeHtml(sn.tex)}">+ ${escapeHtml(sn.label)}</button>
             `
             ).join('')}
@@ -1162,12 +1173,12 @@ function renderAdvancedTableHtml(b) {
       <div class="adv-table-card">
         <div class="adv-table-bar">
           <div style="display:flex; align-items:center; gap:5px; flex-wrap:wrap;">
-            <button type="button" class="tool-btn" style="height:27px; font-size:12px; background:#fff;" data-tbid="${b.id}" data-tbl-action="add-row">+ Строка</button>
-            <button type="button" class="tool-btn" style="height:27px; font-size:12px; background:#fff;" data-tbid="${b.id}" data-tbl-action="add-col">+ Столбец</button>
-            <button type="button" class="tool-btn" style="height:27px; font-size:12px; background:#fff;" data-tbid="${b.id}" data-tbl-action="del-row">− Строка</button>
-            <button type="button" class="tool-btn" style="height:27px; font-size:12px; background:#fff;" data-tbid="${b.id}" data-tbl-action="del-col">− Столбец</button>
-            <button type="button" class="tool-btn" style="height:27px; font-size:12px; background:${b.hasHeader ? 'var(--ios-blue-soft)' : '#fff'}; color:${b.hasHeader ? 'var(--ios-blue)' : 'inherit'};" data-tbid="${b.id}" data-tbl-action="toggle-header">Шапка</button>
-            <button type="button" class="tool-btn" style="height:27px; font-size:12px; background:${b.firstColAccent ? 'var(--ios-blue-soft)' : '#fff'}; color:${b.firstColAccent ? 'var(--ios-blue)' : 'inherit'};" data-tbid="${b.id}" data-tbl-action="toggle-firstcol">1-й столбец</button>
+            <button type="button" class="tool-btn" style="height:27px; font-size:12px; background:var(--bg-card);" data-tbid="${b.id}" data-tbl-action="add-row">+ Строка</button>
+            <button type="button" class="tool-btn" style="height:27px; font-size:12px; background:var(--bg-card);" data-tbid="${b.id}" data-tbl-action="add-col">+ Столбец</button>
+            <button type="button" class="tool-btn" style="height:27px; font-size:12px; background:var(--bg-card);" data-tbid="${b.id}" data-tbl-action="del-row">− Строка</button>
+            <button type="button" class="tool-btn" style="height:27px; font-size:12px; background:var(--bg-card);" data-tbid="${b.id}" data-tbl-action="del-col">− Столбец</button>
+            <button type="button" class="tool-btn" style="height:27px; font-size:12px; background:${b.hasHeader ? 'var(--ios-blue-soft)' : 'var(--bg-card)'}; color:${b.hasHeader ? 'var(--ios-blue)' : 'inherit'};" data-tbid="${b.id}" data-tbl-action="toggle-header">Шапка</button>
+            <button type="button" class="tool-btn" style="height:27px; font-size:12px; background:${b.firstColAccent ? 'var(--ios-blue-soft)' : 'var(--bg-card)'}; color:${b.firstColAccent ? 'var(--ios-blue)' : 'inherit'};" data-tbid="${b.id}" data-tbl-action="toggle-firstcol">1-й столбец</button>
           </div>
 
           <div style="display:flex; align-items:center; gap:5px;">

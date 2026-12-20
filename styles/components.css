@@ -722,10 +722,10 @@
   min-height: 20px;
 }
 
-.td-tint-yellow { background: #FFFBEB !important; }
-.td-tint-green { background: #ECFDF5 !important; }
-.td-tint-rose { background: #FFF1F2 !important; }
-.td-tint-blue { background: #EFF6FF !important; }
+.td-tint-yellow { background: var(--cell-yellow, #FFFBEB) !important; }
+.td-tint-green { background: var(--cell-green, #ECFDF5) !important; }
+.td-tint-rose { background: var(--cell-rose, #FFF1F2) !important; }
+.td-tint-blue { background: var(--cell-blue, #EFF6FF) !important; }
 
 /* Tests Engine Styles */
 .question-card {

@@ -385,11 +385,12 @@ function renderPlanSubTab(mount, subject, activeTopic, nav, options) {
       const parents=new Set(matches.map(row=>row.topic.id));
       return `<details class="plan-module card" data-module="${i}" ${open?'open':''}>
         <summary>
-          <span class="module-icon">${count===items.length?ICONS.check:ICONS.book}</span>
-          <span class="module-name"><small>Модуль ${i+1}${marked?' · Повторить '+marked+'/'+items.length:''}</small>${escapeHtml(module || 'Основной план')}
+          <span class="module-label">Модуль ${String(i+1).padStart(2,'0')}</span>
+          <span class="module-name">${escapeHtml(module || 'Основной план')}
+          ${marked?`<small>Повторить · ${marked} из ${items.length}</small>`:''}
           ${finalId?`<small class="final-status">${draft?'Продолжить контрольную':best?'Контрольная · '+best.pct+'%':'Доступна контрольная'}</small>`:''}</span>
           <span class="module-progress tabular ${count===items.length?'complete':''}">
-            ${count} / ${items.length}
+            ${count===items.length?ICONS.check:''}${count} / ${items.length}
             <span class="progress-track"><span class="progress-fill" style="width:${100*count/items.length}%"></span></span>
           </span>${ICONS.chevronRight}</summary>
         <div class="module-actions">

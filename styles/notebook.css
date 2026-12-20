@@ -59,6 +59,7 @@
 .nb-chip:hover {background:#dcecff}
 .nb-grid .nb-chip {padding:6px 8px}
 .nb-work .adv-table-card>.nb-row {padding:6px}
+.nb-work .adv-table .cell-editable {overflow-wrap:break-word;max-width:36rem}
 .nb-link {color:var(--ios-blue);text-decoration:underline}
 .nb-work .image-card>div:first-child {width:fit-content;margin:auto;max-width:100%}
 .nb-work .image-card [data-tool=annotate] {margin:0 12px 10px}
@@ -66,16 +67,17 @@
 .nb-work :is(.nb-review,.nb-brief,.nb-read) :is([data-del-block],.adv-table-bar,.formula-card button,.note-editable:empty:before) {display:none}
 .nb-work :is(.nb-review,.nb-brief,.nb-read) .note-editable {line-height:1.72}
 .nb-work :is(.nb-review,.nb-brief,.nb-read) .checklist-circle {pointer-events:none}
-.inline-marker-yellow {background:var(--mark-yellow,#fef08a)}
-.inline-marker-blue {background:var(--mark-blue,#bfdbfe)}
-.inline-marker-green {background:var(--mark-green,#bbf7d0)}
-.inline-marker-pink {background:var(--mark-pink,#fecdd3)}
-.inline-marker-violet {background:var(--mark-violet,#e9d5ff)}
-.inline-marker-orange {background:var(--mark-orange,#fed7aa)}
-.nb-write .note-gap {border-bottom:2px dashed #3278bc;background:#eaf4ff}
+.inline-marker-yellow {background:var(--mark-yellow,#fef08a);color:var(--ink-yellow,#171727)}
+.inline-marker-blue {background:var(--mark-blue,#bfdbfe);color:var(--ink-blue,#171727)}
+.inline-marker-green {background:var(--mark-green,#bbf7d0);color:var(--ink-green,#171727)}
+.inline-marker-pink {background:var(--mark-pink,#fecdd3);color:var(--ink-pink,#171727)}
+.inline-marker-violet {background:var(--mark-violet,#e9d5ff);color:var(--ink-violet,#171727)}
+.inline-marker-orange {background:var(--mark-orange,#fed7aa);color:var(--ink-orange,#171727)}
+.nb-write .note-gap {color:var(--text-primary);border-bottom:2px dashed #3278bc;background:#eaf4ff}
 .nb-review :is(.note-gap,.nb-conceal) {cursor:pointer;border-radius:5px}
 .nb-review :is(.note-gap,.nb-conceal):not(.nb-shown),.nb-review :is(.note-gap,.nb-conceal):not(.nb-shown) * {background:#416387!important;color:transparent!important;user-select:none;-webkit-user-select:none}
-.nb-review .nb-shown {background:#dbf8e6}
+.nb-review .nb-shown {background:#dbf8e6;color:#153729}
+[class*="inline-marker-"] .nb-link {color:inherit}
 .nb-menu,.nb-float,.nb-scratch {position:fixed;z-index:65;background:var(--bg-card);border-radius:16px;padding:8px;box-shadow:var(--shadow-float);border:1px solid var(--border-strong)}
 .nb-menu {width:min(270px,95vw);max-height:min(310px,42dvh);overflow:auto}
 .nb-menu .tool-btn {width:100%;display:flex;background:var(--bg-card);margin:1px 0;justify-content:flex-start;white-space:normal;height:auto;min-height:36px;text-align:left}
@@ -208,7 +210,23 @@
   [data-theme=dark] .ct-block :is(.ct-frame,.ct-label[role=button]:hover,.ct-label[role=button]:focus-visible) {background:var(--bg-subtle)}
   [data-theme=dark] .ct-join::before {background:var(--bg-subtle)}
   [data-theme=dark] .ct-block :is(.ct-period,.ct-wire) {color:var(--ios-blue)}
-  [data-theme=dark] .nb-review .ct-label .nb-shown {color:#192838}
+  [data-theme=dark] .adv-table {
+    --cell-yellow:#594520;
+    --cell-green:#18473b;
+    --cell-rose:#592c40;
+    --cell-blue:#223f63;
+    color:var(--text-primary);
+  }
+  [data-theme=dark] .adv-table :is(td,th) {border-color:var(--border-strong)}
+  [data-theme=dark] .adv-table [class*="td-tint-"] .nb-link {color:inherit}
+  [data-theme=dark] .adv-table thead th {background:var(--bg-hover)}
+  [data-theme=dark] .adv-table.first-col-accent tbody td:first-child {background:var(--bg-subtle)}
+  [data-theme=dark] .nb-write .note-gap {background:var(--ios-blue-soft);border-color:var(--ios-blue)}
+  [data-theme=dark] .nb-review .nb-shown {background:var(--ios-green-soft);color:var(--text-primary)}
+  [data-theme=dark] .nb-work :is(.nb-fold,.nb-arrow) {color:var(--ios-blue)}
+  [data-theme=dark] :is(.nb-menu .tool-btn:hover,.nb-fold:hover) {background:var(--bg-hover)}
+  [data-theme=dark] .nb-work #btn-clear-note {color:var(--ios-red)}
+  [data-theme=dark] .nb-work .cell-editable:focus {box-shadow:0 2px var(--ios-blue)}
   [data-theme=dark] .notebook-dialog .nb-preview {background:var(--bg-subtle)}
 }
 @media(max-width:640px) {

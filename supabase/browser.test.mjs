@@ -287,6 +287,10 @@ async function exercise() {
     view.innerHTML = '<div id="note-mount"></div>';
     const topic = {id:'typing'};
     const blocks = Array.from({length:40}, (_,i) => ({id:'p'+i, type:'p', html:'Абзац'}));
+    blocks[0] = {id:'colors',type:'table',hasHeader:true,firstColAccent:true,
+      rows:[['yellow','green'],['blue','rose']].map(row=>row.map(tint=>({tint,html:tint})))};
+    blocks[1].html = '<span class="note-gap">Ответ</span> <span class="inline-marker-yellow">Термин</span> <span class="inline-marker-blue">Дата</span>';
+    localStorage.setItem('focus.notes.markers',JSON.stringify({blue:{color:'#112244'}}));
     blocks.at(-1).html = 'До<b>После</b>';
     store.state.notesByTopic[topic.id] = {blocks};
     store.sideNoteTools = true;
@@ -317,6 +321,42 @@ async function exercise() {
       'only scroll enough to reveal the line above the keyboard');
     delete visualViewport.height;
     store.sideNoteTools = false;
+    // Test the actual cascade, including header and first-column overrides.
+    const luminance = rgb => {
+      const [r,g,b] = rgb.match(/\d+/g).map(n=>n/255).map(v=>
+        v<=0.04045 ? v/12.92 : ((v+0.055)/1.055)**2.4);
+      return 0.2126*r + 0.7152*g + 0.0722*b;
+    };
+    const readable = (el, surface=el) => {
+      const fg=getComputedStyle(el).color, bg=getComputedStyle(surface).backgroundColor;
+      const [low,high]=[luminance(fg),luminance(bg)].sort((a,b)=>a-b);
+      assert(!fg.startsWith('rgba') && !bg.startsWith('rgba') && (high+.05)/(low+.05)>=4.5,
+        el.textContent+' contrast '+fg+' on '+bg);
+    };
+    const theme=document.documentElement.dataset.theme;
+    for (const palette of ['dark','light']) {
+      document.documentElement.dataset.theme=palette;
+      click('[data-mode=write]');
+      readable(view.querySelector('.note-gap'));
+      for (const mode of ['write','read','review']) {
+        click('[data-mode='+mode+']');
+        const cells=view.querySelectorAll('.adv-table .cell-editable');
+        assert(cells.length===4,'table cells');
+        for(const cell of cells) readable(cell,cell.parentElement);
+        readable(view.querySelector('.inline-marker-yellow'));
+        readable(view.querySelector('.inline-marker-blue'));
+      }
+      const gap=view.querySelector('.note-gap');
+      assert(getComputedStyle(gap).color==='rgba(0, 0, 0, 0)','answer initially hidden');
+      gap.click();
+      readable(gap);
+      click('.adv-table-card .nb-chip');
+      const hidden=view.querySelector('td .nb-conceal');
+      hidden.click();
+      readable(hidden);
+    }
+    document.documentElement.dataset.theme=theme;
+    localStorage.removeItem('focus.notes.markers');
     document.querySelector('[data-nav=home]').click();
 
     await navigator.serviceWorker.ready;
