@@ -68,16 +68,17 @@ export function renderTopicNotesEditor(mount, subject, topic, nav, noteIndex, co
   let activeBlockId = note?.blocks?.at(-1)?.id || null;
   let searchMark=null, searchMarkTimer=0, searchOpenSpoiler=null;
   let activeCellCoords = null;
-  let editingFormulaId = null;
+  let editingFormulaId = null, composing=false;
+  const notePanelAnimations=new WeakMap();
 
-  const openNotePrompt = () => openStudyPrompt(buildAiNotePrompt(subject, topic), 'Промпт для конспекта', {
+  const openNotePrompt = () => openNoteToolDialog(()=>openStudyPrompt(buildAiNotePrompt(subject, topic), 'Промпт для конспекта', {
     shortPrompt:supportsShortHistoryNote(subject) ? () => buildAiNotePrompt(subject,topic,true) : null
-  });
+  }));
 
   const openPasteAiNote = (appendDefault = false) => {
-    openPasteAiNoteModal(subject, topic, appendDefault, (items,append)=>{
+    return openNoteToolDialog(()=>openPasteAiNoteModal(subject, topic, appendDefault, (items,append)=>{
       assertCurrent();return store.importNoteBlocksFromAi(notebookId,items,append);
-    });
+    }));
   };
 
   if (!note) {
@@ -111,13 +112,13 @@ export function renderTopicNotesEditor(mount, subject, topic, nav, noteIndex, co
         revealNoteLine(paragraph);
       }
     };
-    mount.querySelector('#empty-note-materials').onclick = () => openStudyMenu('ИИ и импорт',{
-      ai:()=>openNoteAssistant({subject,topic,empty:true,isCurrent:scopeCurrent,
-        apply:result=>saveBlocks(result,false)}),
+    mount.querySelector('#empty-note-materials').onclick = () => openNoteToolDialog(()=>openStudyMenu('ИИ и импорт',{
+      ai:()=>openNoteToolDialog(()=>openNoteAssistant({subject,topic,empty:true,isCurrent:scopeCurrent,
+        apply:result=>saveBlocks(result,false)})),
       prompt:openNotePrompt,
       paste:()=>openPasteAiNote(false)
-    });
-    mount.querySelector('#empty-note-search').onclick = () => openNoteSearch(nav);
+    }));
+    mount.querySelector('#empty-note-search').onclick = () => openNoteToolDialog(()=>openNoteSearch(nav));
     return;
   }
 
@@ -142,7 +143,7 @@ export function renderTopicNotesEditor(mount, subject, topic, nav, noteIndex, co
       else if(!overflows && el.hasAttribute('tabindex')) el.removeAttribute('tabindex');
     }
   });
-  let mode='write', settings=notebookSettings(), savedRange=null, dragIndex=-1, composing=false;
+  let mode='write', settings=notebookSettings(), savedRange=null, dragIndex=-1;
   let reader=false, fontSize=17, savedBlock;
   const positionKey=notebookId===topic.id?'focus.position.'+store.mode+'.'+topic.id:
     extraDeviceKey && 'focus.position.v2.'+extraDeviceKey;
@@ -172,16 +173,32 @@ export function renderTopicNotesEditor(mount, subject, topic, nav, noteIndex, co
   const fields='.cell-editable,.note-editable[data-field="html"]';
   const scratchPanel=()=>get('.nb-scratch');
   // Only an explicit opening animates a panel, never the note or a redraw.
-  function animateNotePanel(panel, offset=0) {
+  function openNoteToolDialog(open) {
+    if(composing) return showToast('Сначала завершите ввод текста');
+    const modalRoot=document.getElementById('modal-root');
+    const previous=modalRoot?.firstElementChild;
+    const result=open();
+    const dialog=modalRoot?.firstElementChild;
+    if(dialog?.open && dialog!==previous) {
+      const sheet=dialog.querySelector('.modal-sheet');
+      const focused=document.activeElement;
+      const editing=sheet?.contains(focused) && focused.matches('input,textarea,select,[contenteditable=true]');
+      animateNotePanel(sheet,editing?0:4,.88);
+    }
+    return result;
+  }
+  function animateNotePanel(panel, offset=0, opacity=.66) {
     if(!panel?.isConnected || typeof panel.animate!=='function' ||
         !window.matchMedia('(prefers-reduced-motion: no-preference)').matches) return;
-    const enter={opacity:.66},ready={opacity:1};
+    notePanelAnimations.get(panel)?.cancel();
+    const enter={opacity},ready={opacity:1};
     if(offset) {
       enter.transform='translateY('+offset+'px)';
       ready.transform='translateY(0px)';
     }
     const animation=panel.animate([enter,ready],{duration:150,easing:'ease-out'});
     animation.id='notes-panel-enter';
+    notePanelAnimations.set(panel,animation);
   }
   const button=(key,label,title=label)=>`<button type="button" class="tool-btn" data-tool="${key}" title="${escapeHtml(title)}" aria-label="${escapeHtml(title)}">${label}</button>`;
   const markers=()=>settings.markers.map(([k,label,color])=>button('mark-'+k,
@@ -604,7 +621,7 @@ export function renderTopicNotesEditor(mount, subject, topic, nav, noteIndex, co
     const selected=range && rangeField(range) && !range.collapsed;
     const target=selected?blocks[+rangeField(range).closest('.nb-block').dataset.index]:active();
     const source=image?'':selected?range.toString():blocks.map(blockText).filter(Boolean).join('\n\n');
-    openNoteAssistant({subject,topic,image,source,isCurrent:scopeCurrent,canReplace:!!selected,apply(items,replace) {
+    return openNoteToolDialog(()=>openNoteAssistant({subject,topic,image,source,isCurrent:scopeCurrent,canReplace:!!selected,apply(items,replace) {
       if(!scopeCurrent() || !blocks.includes(target)) throw Error('Откройте конспект заново.');
       activeBlockId=target.id;
       if(replace) {
@@ -624,7 +641,7 @@ export function renderTopicNotesEditor(mount, subject, topic, nav, noteIndex, co
           ...(noteText(right)?[{type:'p',id:uid('blk'),html:right}]:[]));
         activeBlockId=items[0].id;commit(activeBlockId);
       } else insert(items);
-    }});
+    }}));
   }
   function chooseText(key) {
     const r=savedRange?.cloneRange();
@@ -671,8 +688,10 @@ export function renderTopicNotesEditor(mount, subject, topic, nav, noteIndex, co
     };
     input.click();
   }
-  function showInsert(query='') {
+  function showInsert(query='',enter=null) {
     const menu=get('.nb-menu');
+    // Slash typing/filtering can reuse this menu, but must never trigger motion.
+    if(enter===null) notePanelAnimations.get(menu)?.cancel();
     const choices=Object.entries(notebookTools).filter(([,label])=>label.toLowerCase().includes(query.toLowerCase()));
     menu.innerHTML=choices.map(([k,label])=>button(k,label)).join('');
     menu.hidden=!choices.length;
@@ -680,13 +699,16 @@ export function renderTopicNotesEditor(mount, subject, topic, nav, noteIndex, co
     menu.firstElementChild.classList.add('current');
     const rect=slash && savedRange?.getBoundingClientRect() || get('[data-tool="insert"]').getBoundingClientRect();
     position(menu,rect);
+    if(enter) animateNotePanel(menu,0,.88);
   }
   function runTool(key,{keyboard=false}={}) {
-    if(composing && ['outline','resume','resume-read'].includes(key))
+    if(composing && ['outline','resume','resume-read','insert','note-more','assistant','copy','paste','search','collection',
+      'comment','settings','source','scratch','template','symbol','link','chronology','family','annotate'].includes(key))
       return showToast('Сначала завершите ввод текста');
-    get('.nb-menu').hidden=true;
-    if(key==='chronology') return startChronology(insert);
-    if(key==='family') return startFamilyTree(insert);
+    const menu=get('.nb-menu'), wasVisible=!menu.hidden;
+    if(key!=='insert') menu.hidden=true;
+    if(key==='chronology') return openNoteToolDialog(()=>startChronology(insert));
+    if(key==='family') return openNoteToolDialog(()=>startFamilyTree(insert));
     if(slash && Object.hasOwn(notebookTools,key)) {
       const field=rangeField(savedRange);
       if(field && field.textContent.startsWith('/')) {
@@ -698,9 +720,9 @@ export function renderTopicNotesEditor(mount, subject, topic, nav, noteIndex, co
       case 'assistant':
       case 'note-more':
         if(key==='assistant' && savedRange && !savedRange.collapsed)return assistant();
-        return openStudyMenu('Материалы конспекта',{
+        return openNoteToolDialog(()=>openStudyMenu('Материалы конспекта',{
           ai:assistant,prompt:openNotePrompt,paste:()=>openPasteAiNote(true)
-        });
+        }));
       case 'smaller':case 'larger':
         fontSize=Math.max(15,Math.min(23,fontSize+(key==='larger'?1:-1)));
         mount.style.setProperty('--reading-size',fontSize+'px');
@@ -734,20 +756,20 @@ export function renderTopicNotesEditor(mount, subject, topic, nav, noteIndex, co
         return jumpToBlock(index,{keyboard,reading:true});
       }
       case 'outline':
-        if(innerWidth<960) return openNoteSearch(nav,subject,topic,(i,activation)=>jumpToBlock(i,activation),notebookId);
+        if(innerWidth<960) return openNoteToolDialog(()=>openNoteSearch(nav,subject,topic,(i,activation)=>jumpToBlock(i,activation),notebookId));
         outline=!outline;redraw();
         if(outline) animateNotePanel(get('.nb-outline'),4);
         return;
-      case 'search':return openNoteSearch(nav,null,null,null,null,jumpToSearchResult);
-      case 'collection':return noteCollection(subject,topic,settings,go);
+      case 'search':return openNoteToolDialog(()=>openNoteSearch(nav,null,null,null,null,jumpToSearchResult));
+      case 'collection':return openNoteToolDialog(()=>noteCollection(subject,topic,settings,go));
       case 'print':return printNote();
-      case 'insert':return showInsert();
+      case 'insert':return showInsert('',!wasVisible);
       case 'copy':return openNotePrompt();
       case 'paste':return openPasteAiNote(true);
-      case 'comment':return addComment();
+      case 'comment':return openNoteToolDialog(addComment);
       case 'undo':return undo();
       case 'redo':return undo(true);
-      case 'settings':return editNotebookSettings(settings,()=>{settings=notebookSettings();redraw();});
+      case 'settings':return openNoteToolDialog(()=>editNotebookSettings(settings,()=>{settings=notebookSettings();redraw();}));
       case 'image':return get('#note-img-input').click();
       case 'source':return sourcePanel();
       case 'scratch':
@@ -755,10 +777,10 @@ export function renderTopicNotesEditor(mount, subject, topic, nav, noteIndex, co
         notebookScratch(mount,topic,insert,notebookId===topic.id?undefined:extraDeviceKey && 'scratch.v2.'+extraDeviceKey,scopeCurrent);
         animateNotePanel(scratchPanel());
         return;
-      case 'template':return noteTemplates(blocks,insert);
-      case 'symbol':case 'link':slash=null;return chooseText(key);
-      case 'annotate':return editNoteImage(canvas().children[index()].querySelector('img'),b,
-        data=>{Object.assign(b,data);commit();},assistant);
+      case 'template':return openNoteToolDialog(()=>noteTemplates(blocks,insert));
+      case 'symbol':case 'link':slash=null;return openNoteToolDialog(()=>chooseText(key));
+      case 'annotate':return openNoteToolDialog(()=>editNoteImage(canvas().children[index()].querySelector('img'),b,
+        data=>{Object.assign(b,data);commit();},assistant));
     }
     if(key.startsWith('hl-')) {
       if(!['p','check','h2'].includes(b?.type)) return showToast('Поставьте курсор в абзац');
@@ -866,10 +888,15 @@ export function renderTopicNotesEditor(mount, subject, topic, nav, noteIndex, co
     if(b)activeBlockId=b.id;
     const tool=target.closest('[data-tool]');
     if(tool?.dataset.tool==='switch-tools'){
+      if(composing) return showToast('Сначала завершите ввод текста');
+      const bar=tool.closest('.editor-toolbar');
       extraTools=!extraTools;
-      tool.closest('.editor-toolbar').classList.toggle('extra-tools',extraTools);
+      bar.classList.toggle('extra-tools',extraTools);
       tool.setAttribute('aria-pressed',String(extraTools));
       tool.textContent=extraTools?'Назад':'Ещё';
+      if(bar.closest('.notes-compact') && window.matchMedia('(max-width:640px)').matches) {
+        animateNotePanel(bar.querySelectorAll('.toolbar-row')[extraTools?1:0],0,.88);
+      }
       return;
     }
     const jumpsByKeyboard=el=>e.isTrusted && !e.pointerType && e.detail===0 && el===document.activeElement;
@@ -1032,6 +1059,25 @@ export function renderTopicNotesEditor(mount, subject, topic, nav, noteIndex, co
     }
   }
 
+
+  function revealFocusedNoteTool(event) {
+    const tool=event.target.closest('.toolbar-row button');
+    if(composing || !tool?.matches(':focus-visible') || !window.matchMedia('(max-width:640px)').matches) return;
+    const row=tool.closest('.toolbar-row');
+    // Run after the browser's own Tab scrolling, before painting the focused tool.
+    requestAnimationFrame(()=>{
+      if(composing || document.activeElement!==tool || !tool.isConnected ||
+          !tool.matches(':focus-visible') || !window.matchMedia('(max-width:640px)').matches) return;
+      const width=row.clientWidth;
+      if(!width || row.scrollWidth<=width) return;
+      const left=row.getBoundingClientRect().left+row.clientLeft, right=left+width;
+      const rect=tool.getBoundingClientRect();
+      if(rect.left>=left && rect.right<=right) return;
+      const gap=Math.min(8,Math.max(0,(width-rect.width)/2));
+      const delta=rect.left<left || rect.width>width ? Math.floor(rect.left-left-gap) : Math.ceil(rect.right-right+gap);
+      row.scrollTo({left:row.scrollLeft+delta,behavior:'instant'});
+    });
+  }
 
   function bindEditorEvents(focusBlockId) {
     mount.onclick=click;mount.onkeydown=keydown;
@@ -1313,6 +1359,7 @@ export function renderTopicNotesEditor(mount, subject, topic, nav, noteIndex, co
     if(!mount.isConnected){stopReadingScroll();treeSizes.disconnect();tableSizes.disconnect();controller.abort();observer.disconnect();}
   });
   observer.observe(document.getElementById('app'),{childList:true,subtree:true});
+  mount.addEventListener('focusin',revealFocusedNoteTool,{signal:controller.signal});
   document.addEventListener('selectionchange',rememberSelection,{signal:controller.signal});
   document.addEventListener('keydown',e=>{
     if(reader && e.key==='Escape' && !document.querySelector('#active-modal-sheet')) return runTool('reader');
