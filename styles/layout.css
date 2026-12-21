@@ -32,7 +32,6 @@
   max-width: var(--max-width);
   margin: 0 auto;
   padding: 20px 20px 28px;
-  animation: fadeSlideIn 0.26s var(--ease-ios);
 }
 
 @keyframes fadeSlideIn {
@@ -340,7 +339,6 @@
   box-shadow: 0 10px 28px rgba(0, 0, 0, 0.22);
   font-size: 13px;
   font-weight: 600;
-  animation: fadeSlideIn 0.25s var(--ease-ios);
 }
 
 .island-dot {
@@ -365,17 +363,33 @@
 }
 
 /* Modal Sheet (iOS Bottom Sheet / Dialog) */
+.modal-layer {
+  position: fixed;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  max-width: none;
+  max-height: none;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  overflow: visible;
+}
+.modal-layer::backdrop {
+  background: rgba(0, 0, 0, 0.30);
+  backdrop-filter: blur(4px);
+  -webkit-backdrop-filter: blur(4px);
+}
+
 .modal-backdrop {
   position: fixed;
   inset: 0;
   z-index: 100;
-  background: rgba(0, 0, 0, 0.30);
-  backdrop-filter: blur(4px);
-  -webkit-backdrop-filter: blur(4px);
   display: flex;
   align-items: flex-end;
   justify-content: center;
-  animation: fadeIn 0.18s ease;
 }
 
 @media (min-width: 680px) {
@@ -394,7 +408,6 @@
   border-radius: 24px 24px 0 0;
   padding: 20px 20px calc(24px + var(--safe-bottom));
   box-shadow: var(--shadow-float);
-  animation: sheetUp 0.26s var(--ease-ios);
 }
 
 @media (min-width: 680px) {
@@ -404,17 +417,71 @@
   }
 }
 
-@keyframes fadeIn {
-  from { opacity: 0; }
-  to { opacity: 1; }
+/* Navigation and overlays never wait for these visual cues. */
+@media (prefers-reduced-motion:no-preference) {
+  /* An incoming surface is gradually uncovered. Only the lightweight veil
+     and a passive heading move. The real controls/scroll/caret stay put. */
+  [data-focus-stage] {position:relative}
+  /* Keep the returned keyboard target clearly visible above the list reveal. */
+  .topic-notes-list[data-focus-stage] [data-focus-front] {position:relative;z-index:4}
+  [data-focus-stage]::after {
+    content:""; position:absolute; inset:var(--focus-stage-top,0px) 0 0;
+    max-height:100vh; max-height:100dvh; pointer-events:none; user-select:none; z-index:3;
+    border-radius:inherit; transform-origin:var(--entry-origin,center top);
+    background:linear-gradient(var(--entry-edge,to bottom),var(--bg-app) 2%,var(--bg-app) 64%,transparent 100%);
+    animation:focus-screen-reveal 320ms both;
+  }
+  [data-focus-stage=next] {--entry-edge:to right;--entry-origin:left center;--entry-sx:.70;--entry-sy:1}
+  [data-focus-stage=previous] {--entry-edge:to left;--entry-origin:right center;--entry-sx:.70;--entry-sy:1}
+  [data-focus-copy] {animation:focus-screen-copy 320ms both}
+  [data-focus-copy=next] {--copy-x:16px;--copy-y:0px}
+  [data-focus-copy=previous] {--copy-x:-16px;--copy-y:0px}
+  [data-enter-motion=panel] {animation:focus-surface-in 210ms cubic-bezier(.25,.55,.35,1)}
+  #test-result > .pill-badge,
+  .toast,
+  .focus-island {animation:focus-content-in 140ms var(--ease-ios)}
+  .island-dot {transition:background-color 140ms ease}
+  .modal-layer[open]::backdrop,
+  #install-focus[open]::backdrop {animation:focus-veil-in 150ms ease-out}
+  .page-container[data-review-session][data-card-motion=enter] {animation:fadeSlideIn .26s var(--ease-ios)}
 }
 
-@keyframes sheetUp {
-  from { transform: translateY(28px); opacity: 0.7; }
-  to { transform: translateY(0); opacity: 1; }
+@keyframes focus-screen-reveal {
+  0% {opacity:.86;transform:scale(1);animation-timing-function:cubic-bezier(.26,.12,.43,1)}
+  100% {opacity:0;transform:scale(var(--entry-sx,1),var(--entry-sy,.72))}
+}
+@keyframes focus-screen-copy {
+  from {opacity:.5;transform:translate(var(--copy-x,0px),var(--copy-y,13px));animation-timing-function:cubic-bezier(.2,.62,.25,1)}
+  to {opacity:1;transform:translate(0,0)}
+}
+
+@keyframes focus-surface-in {
+  from {opacity:.76}
+  to {opacity:1}
+}
+
+@keyframes focus-content-in {
+  from {opacity:.9}
+  to {opacity:1}
+}
+
+@keyframes focus-veil-in {
+  from {opacity:0}
+  to {opacity:1}
 }
 
 /* Toast */
+.toast-status {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+  pointer-events: none;
+}
 .toast-container {
   position: fixed;
   bottom: calc(var(--tabbar-height) + var(--safe-bottom) + 14px);
@@ -436,7 +503,6 @@
   font-size: 13.5px;
   font-weight: 500;
   box-shadow: var(--shadow-float);
-  animation: fadeSlideIn 0.22s var(--ease-ios);
   white-space: nowrap;
 }
 
@@ -457,6 +523,30 @@
 .sync-strip span { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .sync-strip button { flex-shrink: 0; color: var(--ios-blue); font-weight: 600; margin-left: 8px; }
 .sync-strip.warning { color: var(--ios-amber); }
+
+/* Notes keeps its own tools and subject links; reserve space only for visible status. */
+.app-shell:has(> #view-root [data-subtab="notes"].active) {
+  --notes-status-height: 0px;
+  padding-bottom: calc(var(--safe-bottom) + var(--notes-status-height));
+}
+.app-shell:has(> #view-root [data-subtab="notes"].active)
+  > .ios-tabbar > .ios-tabbar-inner { display: none; }
+.app-shell:has(> #view-root [data-subtab="notes"].active)
+  > .ios-tabbar:not(:has(> .sync-strip:not([hidden]) :is(span:not([hidden]):not(:empty), button:not([hidden])))) { display: none; }
+.app-shell:has(> #view-root [data-subtab="notes"].active) > .notes-keyboard {
+  padding-bottom: max(0px, calc(100dvh - var(--notes-height)));
+}
+.app-shell:has(> #view-root [data-subtab="notes"].active) > .notes-keyboard + .ios-tabbar { display: none; }
+.app-shell:has(> #view-root [data-subtab="notes"].active) > .ios-tabbar {
+  border-top: 0;
+  background: var(--bg-app);
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+}
+.app-shell:has(> #view-root [data-subtab="notes"].active):not(:has(.notes-keyboard, .reader-active)):has(> .ios-tabbar > .sync-strip:not([hidden]) :is(span:not([hidden]):not(:empty), button:not([hidden]))) {
+  --notes-status-height: 24px;
+}
+
 #save-warning:not([hidden]) {
   position: fixed;
   inset: calc(var(--safe-top) + 8px) 12px auto;
@@ -472,3 +562,8 @@
   font-size: 14px;
 }
 #save-warning span { display:block; margin-bottom:10px; }
+
+/* Let the desktop Home cards use the room available without widening all pages. */
+@media screen and (min-width:1200px) {
+  .app-shell .page-container.dashboard {max-width:clamp(1120px,90vw,1320px)}
+}

@@ -3,7 +3,19 @@
 $ErrorActionPreference = 'Stop'
 $Root = $PSScriptRoot
 $testsDir = Join-Path $Root 'content\tests'
-$files = Get-ChildItem -Path $testsDir -Recurse -Filter '*.test.js' | Sort-Object FullName
+function Get-ProjectFilesOrdinal {
+  param([System.IO.FileInfo[]]$Items)
+  $byPath = [System.Collections.Generic.Dictionary[string,System.IO.FileInfo]]::new([StringComparer]::Ordinal)
+  foreach ($item in $Items) {
+    $relative = $item.FullName.Substring($Root.Length + 1).Replace('\', '/')
+    $byPath.Add($relative, $item)
+  }
+  [string[]]$paths = @($byPath.Keys)
+  [Array]::Sort($paths, [StringComparer]::Ordinal)
+  foreach ($path in $paths) { $byPath[$path] }
+}
+
+$files = Get-ProjectFilesOrdinal @(Get-ChildItem -Path $testsDir -Recurse -Filter '*.test.js' -File)
 
 $imports = New-Object System.Collections.Generic.List[string]
 $vars = New-Object System.Collections.Generic.List[string]
@@ -46,6 +58,7 @@ $moduleOrder = @(
   'src\utils\studyPlan.js',
   'src\utils\math.js',
   'src\utils\trainerCatalog.js',
+  'src\utils\promptGuidance.js',
   'src\utils\oge.js',
   'src\utils\egeScale.js',
   'src\utils\fipiBlueprint.js',
@@ -64,6 +77,7 @@ $moduleOrder = @(
   'src\views\noteTools.js',
   'src\views\familyTree.js',
   'src\views\chronology.js',
+  'src\views\noteChooser.js',
   'src\views\editor.js',
   'src\views\tests.js',
   'src\views\review.js',
@@ -119,7 +133,7 @@ $worker = [System.IO.File]::ReadAllText($workerPath)
 $template = [regex]::Replace($worker, '(?s)// assets:start.*?// assets:end', '// manifest-placeholder')
 $hashInput = New-Object System.Text.StringBuilder
 [void]$hashInput.Append($template)
-$urls = foreach ($item in ($siteFiles | Sort-Object FullName)) {
+$urls = foreach ($item in (Get-ProjectFilesOrdinal @($siteFiles))) {
   $relative = $item.FullName.Substring($Root.Length + 1).Replace('\','/')
   [void]$hashInput.Append($relative)
   [void]$hashInput.Append((Get-FileHash -LiteralPath $item.FullName -Algorithm SHA256).Hash)

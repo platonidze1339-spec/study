@@ -1,6 +1,7 @@
+import {promptGuidance} from '../utils/promptGuidance.js';
 import { examContext, examLabel, fullOgeMatch, ogeGrade, ogeScale } from '../utils/oge.js';
 import { blockText } from '../utils/noteBlocks.js';
-import { draftId, dropDrafts, saveTestDraft } from '../utils/practice.js';
+import { draftHasHiddenSubject, draftId, dropDrafts, practiceQuestionSources, saveTestDraft } from '../utils/practice.js';
 import { addStudyButton, validateStudyResult } from '../utils/generate.js';
 import { store } from '../store/db.js';
 import {
@@ -13,7 +14,7 @@ import {
 } from '../utils/helpers.js';
 import { renderRichTextWithMath } from '../utils/math.js';
 import { parseAiJsonLenient, salvageObjectsFromBrokenArray } from '../utils/aiJsonParser.js';
-import { convertPrimaryToSecondary, getMaxPrimaryForSubject } from '../utils/egeScale.js';
+import { convertPrimaryToSecondary, getMaxPrimaryForSubject, historyMockScoring } from '../utils/egeScale.js';
 
 const RUS_LETTERS = ['А', 'Б', 'В', 'Г', 'Д', 'Е', 'Ж', 'З'];
 
@@ -46,6 +47,7 @@ export function moduleFinalId(subject, name) {
 export function buildModulePrompt(subject,name) {
   const topics=subject.topics.filter(t=>t.module===name).map(({id,title})=>({topicId:id,title}));
   return `Составь итоговую контрольную по предмету «${subject.name}», модуль «${name || 'Основной план'}», для подготовки к ${examContext(subject)}
+${promptGuidance(subject)}
 Темы и подтемы модуля — ${JSON.stringify(topics)}.
 Охвати каждую тему хотя бы одним вопросом. Распредели задания равномерно, проверяй и знание, и применение материала. У каждого вопроса укажи точный topicId из списка. Не придумывай идентификаторы.
 Верни только JSON вида {"subjectId":${JSON.stringify(subject.id)},"title":"Название варианта","questions":[{"topicId":${JSON.stringify(topics[0].topicId)},"type":"single","prompt":"Вопрос","points":1,"options":["А","Б","В","Г"],"correctIndex":0,"explanation":"Разбор ответа"}]}.
@@ -145,55 +147,7 @@ export function buildModuleFinal(subject, name, source=store) {
 }
 
 export function normalizeQuestionList(rawQuestions = [], testMeta = {}) {
-  const seenIds = new Set();
-  const topPassage = String(testMeta?.passage ?? testMeta?.sourceText ?? '').trim();
-  const passagesMap = Array.isArray(testMeta?.passages) ? testMeta.passages : [];
-  let lastPassageText = '';
-
-  return rawQuestions.map((rawQ, idx) => {
-    const q = structuredClone(rawQ || {});
-
-    // 1. Гарантируем строго уникальный строковый ID у каждого вопроса (исключает склейку ответов между вопросами!)
-    let qid = String(q.id ?? '').trim();
-    if (!qid || seenIds.has(qid)) {
-      qid = `q_${idx + 1}`;
-      while (seenIds.has(qid)) qid += '_';
-    }
-    seenIds.add(qid);
-    q.id = qid;
-    q._displayNumber = idx + 1;
-    const points = Number(q.points);
-    q.points = Number.isSafeInteger(points) && points > 0 && points <= 100 ? points : 1;
-
-    if (!q.egeNumber && q.ogeNumber!=null) q.egeNumber=String(q.ogeNumber).trim();
-    if (!q.egeNumber && (q.taskNumber != null || q.number != null)) {
-      q.egeNumber = String(q.taskNumber ?? q.number).trim();
-    } else if (!q.egeNumber && testMeta?.targetEgeNumber) {
-      q.egeNumber = String(testMeta.targetEgeNumber).trim();
-    }
-
-    // Привязка исходного текста / документа ФИПИ (passage)
-    let pText = String(q.passage ?? q.sourceText ?? q.contextText ?? '').trim();
-    if (!pText && q.passageId && passagesMap.length > 0) {
-      const foundP = passagesMap.find((p) => String(p.id) === String(q.passageId));
-      if (foundP?.text) pText = String(foundP.text).trim();
-    }
-    if (!pText && passagesMap.length > 0 && q.egeNumber) {
-      const numVal = Number(q.egeNumber);
-      const byNum = passagesMap.find(
-        (p) => Array.isArray(p.forQuestions) && p.forQuestions.map(Number).includes(numVal)
-      );
-      if (byNum?.text) pText = String(byNum.text).trim();
-    }
-    if (!pText && topPassage && idx === 0) {
-      pText = topPassage;
-    }
-    if (pText) {
-      q.passage = pText;
-      q._collapsePassage = pText === lastPassageText;
-      lastPassageText = pText;
-    }
-
+  return practiceQuestionSources(rawQuestions,testMeta).map(q=>{
     // 2. Нормализуем алиасы типа вопроса от ИИ
     const rawType = String(q.type || 'single').trim().toLowerCase();
     if (['multi', 'multiple_choice', 'checkbox', 'множественный'].includes(rawType)) {
@@ -297,10 +251,10 @@ export function mistakeBankCard(subject, count) {
 export function bindClearMistakes(container, subject, onCleared) {
   container.querySelector('[data-clear-mistakes]')?.addEventListener('click', event => {
     event.stopPropagation();
-    const scope = subject ? `по предмету «${subject.name}»` : 'по всем предметам';
-    const count = store.state.mistakes.filter(m => !subject || m.subjectId === subject.id).length;
+    const scope = subject ? `по предмету «${subject.name}»` : 'по всем видимым предметам';
+    const count = store.getVisibleMistakes(subject?.id ?? null).length;
     if (!count || !confirm(`Очистить отработки ${scope}? Из банка ошибок исчезнут все вопросы в этом списке (${count}). Тесты и результаты сохранятся.`)) return;
-    store.clearMistakes(subject ? subject.id : null, Boolean(onCleared));
+    store.clearMistakes(subject?.id ?? null, Boolean(onCleared), true);
     onCleared?.();
     showToast('Отработки очищены');
   });
@@ -403,7 +357,9 @@ export function renderTopicTestsView(mount, subject, topic, options = {}) {
                 ${origin.id === topic.id ? '<span class="micro-tag current-tag">Текущая тема</span>' : ''}
                 ${escapeHtml(origin.title)}
               </h2>`;
-            const best = store.getBestAttempt(t.id);
+            const attempts = store.state.testAttempts.filter(a=>a.subjectId===subject.id && a.testId===t.id);
+            const latest = attempts[0];
+            const best = attempts.reduce((a,b)=>a.pct>=b.pct?a:b,latest);
             const maxPts = (t.questions || []).reduce((s, q) => s + (Number(q.points) || 1), 0);
             return `
               ${heading}
@@ -427,14 +383,11 @@ export function renderTopicTestsView(mount, subject, topic, options = {}) {
                     </p>
                   </div>
 
-                  ${
-                    best
-                      ? `<span class="pill-badge tabular" style="background:${best.pct >= 80 ? 'var(--ios-green-soft)' : 'var(--ios-amber-soft)'}; color:${best.pct >= 80 ? 'var(--ios-green)' : 'var(--ios-amber)'}; flex-shrink:0;">
-                          Лучший: ${best.pct}%
-                        </span>`
-                      : ''
-                  }
                 </div>
+                ${latest?`<div class="attempt-pair tabular">
+                  <span>Лучший <b>${Number(best.pct)}%</b></span>
+                  <span>Последний <b>${Number(latest.pct)}%</b></span>
+                </div>`:'<small class="study-muted">Пока нет попыток</small>'}
 
                 <div style="margin-top:14px; padding-top:12px; border-top:1px solid var(--border-hairline); display:flex; align-items:center; justify-content:space-between; gap:10px; flex-wrap:wrap;">
                   <span style="font-size:13px; color:var(--text-secondary);" class="tabular">
@@ -517,6 +470,10 @@ export function renderTopicTestsView(mount, subject, topic, options = {}) {
 export function renderActiveTestRunner(mount, subject, topic, testObj, mode = 'practice', runnerOpts = {}) {
   const id = draftId(subject.id, testObj.id, mode);
   const draft = store.state.testDrafts?.find(d=>d.id===id);
+  if (draftHasHiddenSubject(store,draft)) {
+    showToast('Чтобы продолжить этот тест, верните скрытый предмет в настройках.');
+    return false;
+  }
   if (draft?.session) testObj = draft.session;
   const questions = normalizeQuestionList(testObj.questions || [], testObj);
   const oge = examLabel(subject)==='ОГЭ';
@@ -1213,15 +1170,18 @@ export function renderActiveTestRunner(mount, subject, topic, testObj, mode = 'p
     const componentScore = russianOge ? literacy : fullOge && ogeScale(subject).key==='math'
       ? summary.perQuestion.reduce((sum,{q,res})=>sum+([15,16,17,18,19,23,24,25].includes(+q.egeNumber)?res.earned:0),0)
       : undefined;
-    const subjMaxP = getMaxPrimaryForSubject(subject.id, subject.maxPrimary);
-    const isFullScaleMatch = testObj.fipiKind === 'full_mock' || summary.maxPoints === subjMaxP;
+    const historyScoring = !oge && isFipiVariant && historyMockScoring(subject,{...testObj,questions},summary.maxPoints);
+    const subjMaxP = historyScoring?.maxPrimary || getMaxPrimaryForSubject(subject.id, subject.maxPrimary);
+    const isFullScaleMatch = Boolean(historyScoring) || testObj.fipiKind === 'full_mock' || summary.maxPoints === subjMaxP;
     const projectedPrimary = isFullScaleMatch
       ? Math.min(subjMaxP, summary.earned)
       : summary.maxPoints > 0
         ? Math.round((summary.earned / summary.maxPoints) * subjMaxP)
         : 0;
     const secondaryScore = isFipiVariant
-      ? oge ? ogeGrade(subject,projectedPrimary,componentScore) : convertPrimaryToSecondary(subject.id, projectedPrimary, subjMaxP)
+      ? oge ? ogeGrade(subject,projectedPrimary,componentScore)
+        : historyScoring ? (historyScoring.legacy ? convertPrimaryToSecondary('history',projectedPrimary,42) : null)
+          : convertPrimaryToSecondary(subject.id, projectedPrimary, subjMaxP)
       : null;
 
     mount.innerHTML = `
@@ -1240,12 +1200,13 @@ export function renderActiveTestRunner(mount, subject, topic, testObj, mode = 'p
           secondaryScore !== null
             ? `<div style="margin:12px auto 4px; padding:10px 14px; border-radius:14px; background:${subject.softBg}; display:inline-flex; align-items:center; gap:10px; flex-wrap:wrap; justify-content:center;">
                 <span style="font-size:13px; font-weight:600; color:${subject.color};">
-                  ${oge ? 'Ориентировочная отметка ОГЭ (пороги 2026 г.)' : isFullScaleMatch ? 'Тестовый балл ЕГЭ (шкала ФИПИ):' : 'Прогноз на 100-балльную шкалу ФИПИ:'}
+                  ${oge ? 'Ориентировочная отметка ОГЭ (пороги 2026 г.)' : historyScoring?.legacy ? 'Ориентир архивного формата (из 42 первичных):' : isFullScaleMatch ? 'Тестовый балл ЕГЭ (шкала ФИПИ):' : 'Прогноз на 100-балльную шкалу ФИПИ:'}
                 </span>
                 <span class="tabular" style="font-size:20px; font-weight:800; color:${subject.color};">${secondaryScore} / ${oge?5:100}</span>
               </div>`
             : ''
         }
+        ${historyScoring && secondaryScore===null ? '<p class="study-muted">Показаны только первичные баллы этого варианта. Пересчёт в 100-балльную шкалу не применяется.</p>' : ''}
         ${
           componentScore!=null ? `<p class="study-muted">${russianOge?`Грамотность · ${literacy}/12 · Фактическая точность · ${accuracy}/1`:`Геометрия · ${componentScore}/11`}<br>${ogeScale(subject).component.hint}</p>` : ''
         }
@@ -1274,7 +1235,9 @@ export function renderActiveTestRunner(mount, subject, topic, testObj, mode = 'p
           ${
             isFipiVariant
               ? `<button class="btn btn-primary" id="btn-log-mock-score">
-                  Записать в график (${secondaryScore} / ${oge?5:100})
+                  ${historyScoring && secondaryScore===null
+                    ? `Записать в историю (${summary.earned}/${summary.maxPoints} первичных)`
+                    : `Записать в график (${secondaryScore} / ${oge?5:100})`}
                 </button>`
               : ''
           }
@@ -1346,12 +1309,17 @@ export function renderActiveTestRunner(mount, subject, topic, testObj, mode = 'p
         subjectId: subject.id,
         date: new Date().toISOString().slice(0, 10),
         source: testObj.title || 'Пробник ФИПИ',
-        primaryScore: projectedPrimary, componentScore,
+        primaryScore: projectedPrimary, componentScore, historyScoring,
         notes: autoNotes
       }, true);
       btn.disabled = true;
-      btn.textContent = `В графике: ${entry.secondaryScore} ${oge?'из 5':'б.'} ✓`;
-      showToast(`Записано в статистику пробников: ${entry.secondaryScore} из ${oge?5:100}`);
+      if(historyScoring && entry.secondaryScore===null) {
+        btn.textContent = `В истории: ${entry.primaryScore}/${entry.maxPrimary} первичных ✓`;
+        showToast(`Сохранено в истории: ${entry.primaryScore}/${entry.maxPrimary} первичных`);
+      } else {
+        btn.textContent = `В графике: ${entry.secondaryScore} ${oge?'из 5':'б.'} ✓`;
+        showToast(`Записано в статистику пробников: ${entry.secondaryScore} из ${oge?5:100}`);
+      }
     });
 
     mount.querySelector('#btn-mark-topic-done')?.addEventListener('click', () => {
@@ -1438,10 +1406,11 @@ function openManualTest(subject,topic) {
   });
 }
 
-function buildAiTestPrompt(subject, topic) {
+export function buildAiTestPrompt(subject, topic) {
   const tid = topic?.id || 'topic-01';
   const tTitle = topic?.title || 'Тема';
   return `Подготовка к ${examContext(subject)} Создай кодовый тест по предмету «${subject.name}» для темы «${tTitle}».
+${promptGuidance(subject)}
 Верни ТОЛЬКО валидный JSON-объект (без комментариев и лишнего текста) строго следующей структуры (у каждого вопроса должен быть уникальный id: "q1", "q2", "q3"...; индексы correctIndex и correctIndices считаются с НУЛЯ):
 
 {
@@ -1455,26 +1424,18 @@ function buildAiTestPrompt(subject, topic) {
   "questions": [
     {
       "id": "q1",
-      "type": "single | multiple | text | matching | sequence | self_check",
+      "type": "single",
       "points": 1,
       "prompt": "Текст задания (формулы пиши в LaTeX внутри $...$)",
       "options": ["Вариант 1", "Вариант 2"],
       "correctIndex": 0,
-      "correctIndices": [0, 2],
-      "acceptedAnswers": ["ответ"],
-      "leftItems": ["А) ..."],
-      "rightOptions": ["1) ..."],
-      "correctOrder": ["1"],
-      "items": ["1) ..."],
-      "correctSequence": ["2", "1", "3"],
-      "rubric": ["Критерий 1..."],
       "hint": "Краткая подсказка",
       "explanation": "Подробный разбор правильного ответа"
     }
   ]
 }
 
-Оставь у каждого вопроса только поля, нужные для его типа (single, multiple, text, matching, sequence или self_check).
+Образец показывает single. Остальные допустимые типы: multiple — options и correctIndices (индексы с нуля); text — acceptedAnswers; matching — leftItems, rightOptions, correctOrder (позиции справа строками с 1); sequence — items и correctSequence (все позиции с 1 без повторов); self_check — rubric с эталоном и критериями. Оставь у каждого вопроса только поля его типа. Если условие зависит от исходного текста, приведи текст в passage.
 Вот исходный материал / задания теста:
 [ВСТАВЬ СЮДА ТЕКСТ ЗАДАНИЙ ИЛИ ОСТАВЬ ПУСТЫМ]`;
 }

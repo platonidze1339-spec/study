@@ -4,7 +4,8 @@ import { store } from '../store/db.js';
 import {
   convertPrimaryToSecondary,
   EGE_SCALES,
-  getMaxPrimaryForSubject
+  getMaxPrimaryForSubject,
+  historyMockScoring
 } from '../utils/egeScale.js';
 import {
   buildFipiSingleNumberPrompt,
@@ -79,6 +80,11 @@ export function renderMocksView(container) {
   const mocks = store.getMockExams(subject.id);
   const errors = () => (store.state.mistakes || []).filter(m=>m.subjectId===subject.id);
   const count = errors().length;
+  const trouble = new Map();
+  for (const {question:q} of errors()) {
+    const num=Number(q?.egeNumber ?? q?.ogeNumber ?? q?.taskNumber);
+    if (blueprint.tasks.some(t=>t.num===num)) trouble.set(num,(trouble.get(num)||0)+1);
+  }
   const byNumber = activeMocksSubTab === 'drills';
   const tabs = [
     ['variants','Варианты',variants.length],
@@ -105,21 +111,42 @@ export function renderMocksView(container) {
             ${label}<span class="tabular">${total}</span>
           </button>`).join('')}
       </div>
+      ${trouble.size?`<section class="card problem-map">
+        <h2 class="section-title">Проблемные номера</h2>
+        <p class="study-muted">Незакрытые ошибки по номерам. Выберите номер для тренировки.</p>
+        <div class="study-actions">${[...trouble].sort(([a],[b])=>a-b).map(([num,n])=>
+          `<button class="btn btn-soft-blue btn-sm" data-trouble="${num}">№ ${num} · ${n} ош.</button>`).join('')}</div>
+      </section>`:''}
       <div id="mocks-body-mount"></div>
     </div>`;
   const get = selector => container.querySelector(selector);
   const refresh = () => renderMocksView(container);
+  const cuePanel=()=>{
+    const panel=get('#mocks-body-mount');
+    if (panel && !panel.contains(document.activeElement)) panel.dataset.enterMotion='panel';
+  };
   get('[data-mock-subj]').onchange = e => {
     selectedMockSubjectId = e.target.value;
     refresh();
     get('[data-mock-subj]').focus({preventScroll:true});
+    cuePanel();
   };
   container.querySelectorAll('[data-mocks-subtab]').forEach(btn => btn.onclick = () => {
+    const changed=activeMocksSubTab!==btn.dataset.mocksSubtab;
     activeMocksSubTab = btn.dataset.mocksSubtab;
     refresh();
+    if(changed) cuePanel();
     get(`[data-mocks-subtab="${activeMocksSubTab}"]`).focus({preventScroll:true});
   });
 
+  container.querySelectorAll('[data-trouble]').forEach(btn=>btn.onclick=()=>{
+    state.drillTaskNum=Number(btn.dataset.trouble);
+    state.drillSubBlockIds=[];
+    state.drillListFilterNum=btn.dataset.trouble;
+    activeMocksSubTab='drills';
+    refresh();
+    get('[data-number]').focus();
+  });
   const body = get('#mocks-body-mount');
   if (activeMocksSubTab==='stats') {
     renderMockStatsSection(body,subject,mocks);
@@ -400,7 +427,11 @@ function mockDrillNumber(test) {
 
 function renderMockLibrary(mount,subject,tests,state,byNumber,paste,launch) {
   const numbers = byNumber ? [...new Set(tests.map(mockDrillNumber).filter(Boolean))].sort((a,b)=>a-b) : [];
-  if (byNumber && (numbers.length<2 || !numbers.includes(state.drillListFilterNum))) state.drillListFilterNum='all';
+  if (byNumber && state.drillListFilterNum && state.drillListFilterNum!=='all' && !numbers.includes(state.drillListFilterNum)) {
+    numbers.push(state.drillListFilterNum);
+    numbers.sort((a,b)=>a-b);
+  }
+  if (byNumber && numbers.length<2) state.drillListFilterNum='all';
   const filter = byNumber ? state.drillListFilterNum : 'all';
   const visible = filter==='all' ? tests : tests.filter(t=>mockDrillNumber(t)===filter);
   const removable = byNumber ? visible.filter(t=>t.source==='custom') : [];
@@ -450,7 +481,11 @@ function renderFipiTestCard(test,subject) {
   const full = test.fipiKind==='full_mock';
   const complete = full && store.isOge && fullOgeMatch(subject,test.questions);
   const kind = full ? store.isOge && !complete ? 'Неполный вариант' : 'Полный КИМ' : test.fipiKind==='number_drill' ? 'Задание № '+(mockDrillNumber(test) || '?') : 'По блокам';
-  const record = best && (store.isOge ? `${best.earned} / ${best.maxPoints} б.` : full || points===max ? `${convertPrimaryToSecondary(subject.id,best.earned,max)} / 100` : `${best.pct}%`);
+  const history = !store.isOge && historyMockScoring(subject,test,points);
+  const record = best && (history
+    ? history.legacy && best.maxPoints===42 ? `${convertPrimaryToSecondary('history',best.earned,42)} / 100 (архив)`
+      : `${best.earned} / ${best.maxPoints} перв.`
+    : store.isOge ? `${best.earned} / ${best.maxPoints} б.` : full || points===max ? `${convertPrimaryToSecondary(subject.id,best.earned,max)} / 100` : `${best.pct}%`);
   const drafts = (store.state.testDrafts || []).filter(d=>d.testId===test.id && d.subjectId===subject.id);
   const run = (mode,label) => {
     const draft = drafts.find(d=>d.mode===mode);
@@ -630,11 +665,13 @@ function openAppendQuestionsModal(targetTest) {
 }
 
 function renderMockStatsSection(mount,subject,mocks) {
-  const latest = mocks.at(-1), previous = mocks.at(-2);
   const oge=store.isOge;
+  const history = !oge && historyMockScoring(subject);
+  const comparable = history ? mocks.filter(m=>m.maxPrimary===42 && Number.isFinite(m.secondaryScore)) : mocks;
+  const latest = comparable.at(-1), previous = comparable.at(-2);
   const ceiling=oge?5:100;
   const target = subject.targetScore || (oge?5:90);
-  const best = mocks.reduce((highest,m)=>Math.max(highest,m.secondaryScore),0);
+  const best = comparable.reduce((highest,m)=>Math.max(highest,m.secondaryScore),0);
   const delta = previous ? latest.secondaryScore - previous.secondaryScore : 0;
   const gap = latest && target - latest.secondaryScore;
   mount.innerHTML = `
@@ -642,6 +679,7 @@ function renderMockStatsSection(mount,subject,mocks) {
       <section class="card mock-chart">
         <h2 class="section-title">${oge?'Динамика отметок':'Динамика баллов'}</h2>
         ${oge?'<p class="study-muted">Отметки ориентировочные, по порогам 2026 года. Шкала вашего региона может отличаться.</p>':''}
+        ${history?'<p class="study-muted">В графике только сопоставимые результаты архивного формата на 42 первичных балла. Первичные баллы нового формата сохраняются в истории ниже.</p>':''}
         ${latest?`
           <dl class="mock-metrics tabular">
             <div><dt>Последний</dt><dd>${latest.secondaryScore}${delta?`<small class="${delta>0?'gain':'loss'}">${delta>0?'+':''}${delta}</small>`:''}</dd></div>
@@ -650,13 +688,13 @@ function renderMockStatsSection(mount,subject,mocks) {
           </dl>
           <div class="mock-plot"></div>
           <div class="mock-goal study-muted">${gap>0?(oge?`Целевая отметка — ${target}`:`До цели ещё ${gap} б.`):'Цель достигнута'}</div>`:
-          `<p class="study-muted">Цель — ${target} из ${ceiling}. Запишите первый результат, чтобы увидеть его на графике.</p>`}
+          `<p class="study-muted">${history?'Пока нет сопоставимых результатов для графика из 100.':`Цель — ${target} из ${ceiling}. Запишите первый результат, чтобы увидеть его на графике.`}</p>`}
         <div class="mock-actions">
           <button class="btn btn-primary" id="btn-add-mock">${ICONS.plus}Записать балл</button>
           <button class="btn btn-soft" id="btn-show-scale">Шкала</button>
         </div>
       </section>
-      ${latest?`<section class="mock-library">
+      ${mocks.length?`<section class="mock-library">
         <div class="mock-list-heading flow-row"><h2 class="section-title">История <span>${mocks.length}</span></h2></div>
         <div class="card mock-log">
           ${[...mocks].reverse().map(m=>`
@@ -665,7 +703,9 @@ function renderMockStatsSection(mount,subject,mocks) {
                 <strong>${escapeHtml(m.source)}</strong>
                 <div class="study-muted tabular">${escapeHtml(m.date.split('-').reverse().join('.'))} · Первичный балл ${m.primaryScore}/${m.maxPrimary}${oge && m.componentScore!=null?` · ${ogeScale(subject).component.label} ${m.componentScore}`:''}</div>
               </div>
-              <b class="tabular">${m.secondaryScore}<small> / ${ceiling}</small></b>
+              <b class="tabular">${history && (m.maxPrimary!==42 || !Number.isFinite(m.secondaryScore))
+                ? `${m.primaryScore}<small> / ${m.maxPrimary} перв.</small>`
+                : `${m.secondaryScore}<small> / ${ceiling}</small>`}</b>
               <button class="icon-btn" data-del-mock="${escapeHtml(m.id)}" aria-label="Удалить результат «${escapeHtml(m.source)}»">${ICONS.trash}</button>
               ${m.notes?`<p class="study-muted">${escapeHtml(m.notes)}</p>`:''}
             </div>`).join('')}
@@ -688,7 +728,7 @@ function renderMockStatsSection(mount,subject,mocks) {
       if (!next || next===width) return;
       width=next;
       requestAnimationFrame(()=>{
-        if (plot.isConnected && next===width) plot.innerHTML=renderMockGrowthSvg(mocks,target,width,ceiling);
+        if (plot.isConnected && next===width) plot.innerHTML=renderMockGrowthSvg(comparable,target,width,ceiling);
       });
     }).observe(plot);
   }
@@ -750,8 +790,9 @@ function renderMockGrowthSvg(mocks,target,width,ceiling) {
 }
 
 function openAddMockModal(subject) {
-  const maxP = getMaxPrimaryForSubject(subject.id, subject.maxPrimary);
   const oge=store.isOge;
+  const history = !oge && historyMockScoring(subject);
+  const maxP = history?.maxPrimary || getMaxPrimaryForSubject(subject.id, subject.maxPrimary);
   const component=oge && ogeScale(subject).component;
   const defaultPrimary = Math.round(maxP * 0.65);
   const todayStr = new Date().toISOString().slice(0, 10);
@@ -765,9 +806,10 @@ function openAddMockModal(subject) {
         part.min=Math.max(0,clamped-(maxP-component.max));
         part.max=Math.min(component.max,clamped);
       }
-      const sec = oge ? ogeGrade(subject,clamped,part?.value) : convertPrimaryToSecondary(subject.id, clamped, maxP);
+      const sec = oge ? ogeGrade(subject,clamped,part?.value) : history ? null : convertPrimaryToSecondary(subject.id, clamped, maxP);
       const badge = sheet.querySelector('#mk-secondary-preview');
-      if (badge) badge.textContent = oge ? (sec && (!part || part.validity.valid) ? `Отметка ≈ ${sec}` : "ОГЭ") : `${sec} из 100`;
+      if (badge) badge.textContent = oge ? (sec && (!part || part.validity.valid) ? `Отметка ≈ ${sec}` : "ОГЭ")
+        : history ? `${clamped}/${maxP} первичных` : `${sec} из 100`;
     };
 
     sheet.innerHTML = `${mockSheetHeader('Записать результат')}
@@ -821,12 +863,20 @@ function openAddMockModal(subject) {
         primaryScore,componentScore,
         notes
       });
-      showToast(oge ? `Пробник сохранён · отметка ≈ ${entry.secondaryScore}` : `Пробник сохранён: ${entry.secondaryScore} баллов из 100`);
+      showToast(oge ? `Пробник сохранён · отметка ≈ ${entry.secondaryScore}`
+        : history ? `Пробник сохранён: ${entry.primaryScore}/${entry.maxPrimary} первичных`
+          : `Пробник сохранён: ${entry.secondaryScore} баллов из 100`);
     };
   });
 }
 
 function openScaleTableModal(subject) {
+  const history = !store.isOge && historyMockScoring(subject);
+  if (history) return openModal((sheet,close)=>{
+    sheet.innerHTML=`${mockSheetHeader('Баллы ЕГЭ · '+subject.name)}
+      <p class="study-muted">В формате 2027 года максимум — ${history.maxPrimary} первичных балла. Для этого формата приложение не показывает пересчёт в 100-балльную шкалу. Ранее сохранённые результаты остаются в истории.</p>`;
+    sheet.querySelector('[data-close]').onclick=close;
+  });
   const maxP = getMaxPrimaryForSubject(subject.id, subject.maxPrimary);
   if (store.isOge) return openModal((sheet,close)=>{
     const {thresholds,component}=ogeScale(subject);

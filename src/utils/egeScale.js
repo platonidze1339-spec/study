@@ -1,4 +1,6 @@
-// Официальные ориентиры перевода первичных баллов ЕГЭ в 100-балльную шкалу
+import { trainerSubject } from './trainerCatalog.js';
+
+// Встроенные ориентиры перевода для известных форматов. Не использовать как актуальную шкалу другого максимума.
 export const EGE_SCALES = {
   russian: {
     maxPrimary: 50,
@@ -56,6 +58,23 @@ export function convertPrimaryToSecondary(subjectId, primaryPoints, customMax = 
   }
   const maxP = Math.max(1, Number(customMax) || preset?.maxPrimary || 50);
   return Math.min(100, Math.round((p / maxP) * 100));
+}
+
+// История ЕГЭ: в действующем КИМ 43 первичных, но подтверждённой
+// 100-балльной шкалы для этого формата здесь нет.
+export function historyMockScoring(subject, test = null, scoredMax = null) {
+  if (!subject || subject.examLabel==='ОГЭ' || trainerSubject(subject)!=='history') return null;
+  if (!test) return {maxPrimary:43,legacy:false};
+  const questions = Array.isArray(test.questions) ? test.questions : [];
+  const observed = Math.round(Number(scoredMax)) ||
+    questions.reduce((sum,q)=>sum+Math.max(1,Math.round(Number(q.points) || 1)),0);
+  const knownNumbers = questions.filter(q=>q.egeNumber != null && q.egeNumber!=='').map(q=>Number(q.egeNumber));
+  const distinct = new Set(knownNumbers);
+  const numberedLegacy = !knownNumbers.length || (distinct.size===21 &&
+    knownNumbers.every(n=>Number.isInteger(n) && n>=1 && n<=21));
+  const legacy = test.fipiKind==='full_mock' && questions.length===21 && observed===42 && numberedLegacy &&
+    (test.examYear == null || Number(test.examYear)===2026);
+  return {maxPrimary:Math.max(1,observed),legacy};
 }
 
 // Интервалы повторения закрытых тем (в днях): Шаг 0 -> 3д, Шаг 1 -> 7д, Шаг 2 -> 21д, Шаг 3 -> 45д

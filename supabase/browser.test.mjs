@@ -6,7 +6,7 @@ import {resolve, extname, sep} from 'node:path';
 import {tmpdir} from 'node:os';
 import {once} from 'node:events';
 
-async function exercise() {
+async function exercise(width) {
   const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
   const assert = (ok, message) => { if (!ok) throw Error(message); };
   try {
@@ -73,31 +73,33 @@ async function exercise() {
       await fetch('/result', {method:'POST', body:'PASS'});
       return;
     }
-    const installBox = await until('#install-focus[open]');
-    const installAction = installBox.querySelector('[data-install-action]');
-    const installLink = await until('[data-install-focus]');
-    installBox.style.width='min(347px,calc(100% - 28px))';
-    for (const theme of ['dark','light']) {
-      document.documentElement.dataset.theme=theme;
-      assert(installBox.scrollWidth===installBox.clientWidth,'install dialog fits '+theme);
-    }
-    if (installAction.textContent==='Как установить') {
+    if (window===window.top) {
+      const installBox = await until('#install-focus[open]');
+      const installAction = installBox.querySelector('[data-install-action]');
+      const installLink = await until('[data-install-focus]');
+      installBox.style.width='min(347px,calc(100% - 28px))';
+      for (const theme of ['dark','light']) {
+        document.documentElement.dataset.theme=theme;
+        assert(installBox.scrollWidth===installBox.clientWidth,'install dialog fits '+theme);
+      }
+      if (installAction.textContent==='Как установить') {
+        installAction.click();
+        assert(!installBox.querySelector('ol').hidden && installBox.querySelectorAll('li').length>=2,'manual steps');
+      }
+      installBox.querySelector('[data-install-later]').click();
+      for (let i=0;i<50 && !localStorage.getItem('focus.install.after');i++) await wait(20);
+      assert(!installBox.open && Number(localStorage.getItem('focus.install.after'))>Date.now(),'snooze install');
+      installLink.click();
+      let prompted=0;
+      const offer = Object.assign(new Event('beforeinstallprompt',{cancelable:true}),{
+        prompt:async()=>{prompted++;},userChoice:Promise.resolve({outcome:'accepted'})
+      });
+      window.dispatchEvent(offer);
+      assert(installBox.open && offer.defaultPrevented && installAction.textContent==='Установить','native install offer');
       installAction.click();
-      assert(!installBox.querySelector('ol').hidden && installBox.querySelectorAll('li').length>=2,'manual steps');
+      await wait(20);
+      assert(prompted===1 && !installBox.open && !installLink.offsetWidth,'hide after install');
     }
-    installBox.querySelector('[data-install-later]').click();
-    for (let i=0;i<50 && !localStorage.getItem('focus.install.after');i++) await wait(20);
-    assert(!installBox.open && Number(localStorage.getItem('focus.install.after'))>Date.now(),'snooze install');
-    installLink.click();
-    let prompted=0;
-    const offer = Object.assign(new Event('beforeinstallprompt',{cancelable:true}),{
-      prompt:async()=>{prompted++;},userChoice:Promise.resolve({outcome:'accepted'})
-    });
-    window.dispatchEvent(offer);
-    assert(installBox.open && offer.defaultPrevented && installAction.textContent==='Установить','native install offer');
-    installAction.click();
-    await wait(20);
-    assert(prompted===1 && !installBox.open && !installLink.offsetWidth,'hide after install');
     const checkLayout = () => {
       const shell = document.querySelector('#app');
       shell.style.width='375px';
@@ -110,6 +112,24 @@ async function exercise() {
       shell.style.width='';
     };
     checkLayout();
+    const loginHelp = document.getElementById(login.getAttribute('aria-describedby'));
+    assert(loginHelp?.checkVisibility() && loginHelp.textContent.includes('существующий аккаунт'), 'existing-account help');
+    const resetButton = document.querySelector('[data-clear-device]');
+    const resetDetails = resetButton.closest('details');
+    const resetSummary = resetDetails?.querySelector('summary');
+    assert(resetSummary && !resetDetails.open && !resetButton.checkVisibility(), 'reset starts collapsed');
+    resetSummary.click();
+    assert(resetDetails.open && resetButton.checkVisibility(), 'reset reachable on demand');
+    checkLayout();
+    const previousConfirm = window.confirm;
+    let cancelCount = 0;
+    try {
+      window.confirm = () => { cancelCount++; return false; };
+      resetButton.click();
+      assert(cancelCount === 1 && login.isConnected, 'cancel reset preserves login');
+    } finally { window.confirm = previousConfirm; }
+    resetSummary.click();
+    assert(!resetDetails.open && !resetButton.checkVisibility(), 'reset closes again');
     assert(!document.querySelector('[data-nav]'),'login required');
     login.elements.email.value='test@example.com';
     login.elements.password.value='wrong';
@@ -138,7 +158,11 @@ async function exercise() {
     profile.querySelector('[data-next]').click();
     profile.querySelector('[data-back]').click();
     profile.querySelector('[value=ege]').click();
-    assert(!profile.querySelector('[type=checkbox][value="2"]').checked,'uncheck survives exam switch');
+    assert(!profile.querySelectorAll('[type=checkbox]:checked').length,'ЕГЭ unchecks survive ОГЭ selection');
+    profile.querySelector('[value=oge]').click();
+    assert(profile.querySelectorAll('[type=checkbox]:checked').length===3,'ОГЭ selection survives return');
+    profile.querySelector('[value=ege]').click();
+    for (const i of [0,1,4]) profile.querySelectorAll('[type=checkbox]')[i].click();
     profile.querySelector('[data-next]').click();
     checkLayout();
     profile.elements.studentName.value='Тест';
@@ -207,7 +231,7 @@ async function exercise() {
     document.querySelector('#toggle-sync-strip').click();
     assert(!document.querySelector('.sync-strip').hidden, 'status should return');
     const find = sel=>document.querySelector(sel);
-    const click = sel=>find(sel).click();
+    const click = sel=>{assert(find(sel),'missing '+sel);find(sel).click();};
     click('[data-exam="ОГЭ"]');
     assert(store.isOge && store.getSubject('math').name==='Математика','OGE workspace');
     click('[data-nav=subject]');
@@ -227,6 +251,11 @@ async function exercise() {
     const prompt=find('[data-preview] textarea').value;
     assert(prompt.includes('ОГЭ № 25') && !prompt.includes('ЕГЭ'),'OGE mock prompt');
     click('#active-modal-backdrop');
+    store.state.mistakes.push({subjectId:'math',question:{ogeNumber:'7'}});
+    click('[data-mocks-subtab=variants]');
+    click('[data-trouble="7"]');
+    assert(find('[data-number]').textContent.includes('№7'),'jump to problematic task');
+    store.state.mistakes.pop();
     click('[data-mocks-subtab=drills]');
     click('[data-number]');
     assert(document.querySelectorAll('[data-pick-task-num]').length===25,'math drills');
@@ -280,12 +309,73 @@ async function exercise() {
     await store.autoSnapshot();
     assert((await store.listSnapshots())[0].id === ids[4], 'rapid saves throttled');
 
+    const historyIndex=store.getSubjects().findIndex(s=>s.id==='history');
+    store.ensureTopicNote('preserved','Тема');
+    const sample={subjectId:'history',topicId:'preserved',testId:'sample'};
+    store.state.customTests.push({...sample,id:'sample',title:'Проверка',questions:[{id:'one',type:'text',prompt:'Год?',answer:'2000'}]});
+    store.state.testAttempts.unshift({...sample,pct:60},{...sample,pct:100});
+    assert(window===window.top || innerWidth===width,'viewport '+innerWidth);
+    const fits=label=>assert(document.documentElement.scrollWidth<=innerWidth+1,label+' overflow at '+innerWidth);
+    for(const palette of ['dark','light']){
+      document.documentElement.dataset.theme=palette;
+      click('[data-nav=home]');
+      fits('home');
+      click('[data-subject="'+historyIndex+'"]');
+      assert(find('.topic-score')?.textContent.includes('80%'),'topic average');
+      fits('plan');
+      click('[data-subtab=notes]');
+      fits('notes');
+      if(innerWidth<=640){
+        const visible=s=>Boolean(find(s)?.offsetWidth), insert='[data-tool=insert]', search='[data-tool=search]';
+        if(find('.notes-compact')){
+          assert(visible('.switch-tools')&&visible(insert)&&!visible(search),'compact initial tools');
+          click('.switch-tools');
+          assert(visible(search)&&!visible(insert),'compact secondary tools');
+          click('.switch-tools');
+          assert(visible(insert)&&!visible(search),'compact return to editing tools');
+        }else{
+          assert(!visible('.switch-tools')&&visible(insert)&&visible(search),'ordinary mobile tools in both strips');
+          assert(visible('[data-tool=outline]')&&visible('[data-tool=collection]'),'ordinary mobile navigation tools');
+        }
+      }
+      click('[data-subtab=cards]');
+      fits('cards');
+      click('#btn-back-home');
+      click('#continue');
+      assert(find('[data-subtab=cards].active'),'resume cards');
+      click('[data-subtab=tests]');
+      fits('tests');
+      assert(find('.attempt-pair')?.textContent.match(/100%.*60%/s),'best and last');
+      click('#topic-practice');
+      assert(find('[data-quiz]').textContent.includes('1'),'topic quiz');
+      click('[data-quiz]');
+      assert(find('[data-answered]')?.textContent.includes('из 1'),'run topic quiz');
+      fits('quiz');
+      click('#btn-exit-test');
+      click('#topic-practice');
+      click('[data-deck]');
+      assert(find('[data-create]'),'create missing cards');
+      click('#active-modal-backdrop');
+      click('#btn-back-home');
+      click('[data-nav=review]');
+      fits('review');
+      click('[data-nav=home]');
+      click('[data-nav=settings]');
+      click('.settings-group:last-child summary');
+      fits('settings');
+    }
+    store.state.customTests.pop();
+    store.state.testAttempts.splice(0,2);
+
     // Simulate a keyboard covering the bottom of a long note. Check the live
     // editor and scroll position across both hardware and soft-keyboard input.
     const {renderTopicNotesEditor} = await import('./src/views/editor.js');
+    // The production editor checks writes are for the existing active topic.
+    const typingSubject = store.getSubject('russian') || store.getSubjects()[0];
+    store.addTopic(typingSubject.id, {title:'Typing fixture', module:'QA', makeActive:true});
+    const topic = store.getActiveTopic(typingSubject.id);
     const view = document.querySelector('#view-root');
     view.innerHTML = '<div id="note-mount"></div>';
-    const topic = {id:'typing'};
     const blocks = Array.from({length:40}, (_,i) => ({id:'p'+i, type:'p', html:'Абзац'}));
     blocks[0] = {id:'colors',type:'table',hasHeader:true,firstColAccent:true,
       rows:[['yellow','green'],['blue','rose']].map(row=>row.map(tint=>({tint,html:tint})))};
@@ -296,7 +386,7 @@ async function exercise() {
     store.sideNoteTools = true;
     const height = Math.floor(innerHeight * 0.55);
     Object.defineProperty(visualViewport,'height',{value:height, configurable:true});
-    renderTopicNotesEditor(view.firstElementChild, {}, topic, {});
+    renderTopicNotesEditor(view.firstElementChild, typingSubject, topic, {});
     const canvas = view.querySelector('#editor-canvas');
     const field = canvas.lastElementChild.querySelector('.note-editable');
     const tick = () => new Promise(resolve => requestAnimationFrame(resolve));
@@ -381,12 +471,18 @@ async function exercise() {
   }
 }
 
+const width = Number(process.env.FOCUS_WIDTH || 1280);
 const root = resolve(process.argv[2] || 'pages-build');
 const types = {'.js':'text/javascript','.html':'text/html','.css':'text/css','.svg':'image/svg+xml',
   '.png':'image/png','.webmanifest':'application/manifest+json'};
 const report = Promise.withResolvers();
 let offline = false;
 const server = createServer((req,res) => {
+  if (req.url === '/viewport') {
+    res.setHeader('content-type','text/html');
+    res.end(`<body style="margin:0"><iframe style="border:none" width="${width}" height="800" src="/test"></iframe></body>`);
+    return;
+  }
   if (req.url === '/result') {
     let result = '';
     req.on('data', chunk => { result += chunk; });
@@ -403,7 +499,7 @@ const server = createServer((req,res) => {
   }
   let body = readFileSync(file);
   if (req.url === '/test') {
-    body = body.toString().replace('</body>', '<script type="module">(' + exercise.toString() + ')()</script></body>');
+    body = body.toString().replace('</body>', '<script type="module">(' + exercise.toString() + ')('+width+')</script></body>');
   }
   res.setHeader('Content-Security-Policy',"connect-src 'self'");
   res.setHeader('content-type', types[extname(file)] || 'application/octet-stream');
@@ -412,9 +508,9 @@ const server = createServer((req,res) => {
 server.listen(0,'127.0.0.1');
 await once(server,'listening');
 const chrome = spawn(process.env.CHROME_PATH || 'C:/Program Files/Google/Chrome/Application/chrome.exe', [
-  '--headless','--disable-gpu','--no-first-run','--no-default-browser-check',
+  '--headless','--window-size='+(width+40)+',900','--disable-gpu','--no-first-run','--no-default-browser-check',
   '--user-data-dir=' + mkdtempSync(resolve(tmpdir(),'focus-test-')),
-  'http://127.0.0.1:' + server.address().port + '/test'
+  'http://127.0.0.1:' + server.address().port + (process.env.FOCUS_WIDTH?'/viewport':'/test')
 ], {windowsHide:true,stdio:'ignore'});
 chrome.once('error', report.reject);
 chrome.once('exit', code => report.reject(new Error('Chrome exited: ' + code)));

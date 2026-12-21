@@ -1196,6 +1196,13 @@ math {
 .note-result.note-section { padding-inline-start: 30px; font-weight: 450; }
 .note-result mark { background: #FFE299; border-radius: 3px; }
 .note-hit { outline: 2px solid #E49A1B; outline-offset: 3px; border-radius: 8px; }
+@media (prefers-reduced-motion:no-preference) {
+  .note-hit.note-search-arrival { animation:note-search-arrival 160ms ease-out; }
+  @keyframes note-search-arrival {
+    from { outline-offset: 7px; }
+    to { outline-offset: 3px; }
+  }
+}
 .answer-review { margin-bottom: 10px; display: grid; gap: 4px; }
 .answer-review > div { white-space: pre-wrap; }
 .question-card .math-inline { max-width: 100%; }

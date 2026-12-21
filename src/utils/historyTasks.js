@@ -1,3 +1,4 @@
+import {promptGuidance} from './promptGuidance.js';
 import { examContext } from './oge.js';
 import { trainerByKey, trainersFor } from './trainerCatalog.js';
 
@@ -66,6 +67,7 @@ export function buildHistoryPrompt(mode,scope,subject) {
   const [fields,instruction]=historyFormats[mode] || historyFormats[format];
   const sample={prompt:'Задание',...fields,explanation:'Почему это верно'};
   return `Подготовь тренажёр «${title}» по предмету «${course}» для ${examContext(subject)} Материал — ${scope}.
+${promptGuidance(subject)}
 ${description} ${rule} ${instruction}
 Верни только JSON по образцу, замени примеры реальными данными и сохрани mode.
 ${JSON.stringify({mode,title:'Короткое название занятия',questions:[sample]})}

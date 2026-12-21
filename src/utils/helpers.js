@@ -151,26 +151,107 @@ export function showToast(message) {
   el.className = 'toast';
   el.textContent = message;
   container.appendChild(el);
+  // Only announce within the active layer: the standard region is inert
+  // whenever a native dialog is open, but remains mounted in the document.
+  const status = document.querySelector('#modal-root > dialog[open] [data-toast-status]') ||
+    document.getElementById('toast-status');
+  const announcement = status && document.createElement('span');
+  if (announcement) {
+    announcement.textContent = el.textContent;
+    status.appendChild(announcement);
+  }
   setTimeout(() => {
     el.style.opacity = '0';
     el.style.transition = 'opacity 0.2s ease';
-    setTimeout(() => el.remove(), 220);
+    setTimeout(() => { el.remove(); announcement?.remove(); }, 220);
   }, 2400);
+}
+
+const modalOpeners = new WeakMap();
+
+// Native modality makes the rest of the app inert. Wrap the endpoints so a
+// keyboard user can cycle within the sheet without crossing browser chrome.
+function modalTabStops(sheet) {
+  const candidates = Array.from(sheet.querySelectorAll(
+    'button,input,select,textarea,a[href],summary,iframe,[tabindex],[contenteditable="true"]'
+  )).filter(el => el.tabIndex >= 0 && !el.matches(':disabled') && !el.closest('[inert]') &&
+    (el.checkVisibility?.({visibilityProperty:true}) ??
+      (el.getClientRects().length > 0 && getComputedStyle(el).visibility === 'visible')));
+  return candidates.filter(el => el.type !== 'radio' || !el.name || !candidates.some(other =>
+    other !== el && other.type === 'radio' && other.name === el.name && other.form === el.form &&
+    (other.checked || !el.checked && candidates.indexOf(other) < candidates.indexOf(el))
+  )).sort((a,b) => (a.tabIndex || Infinity) - (b.tabIndex || Infinity));
 }
 
 export function openModal(renderFn) {
   const root = document.getElementById('modal-root');
   if (!root) return;
-  root.innerHTML = `<div class="modal-backdrop" id="active-modal-backdrop"><div class="modal-sheet" id="active-modal-sheet"></div></div>`;
-  const backdrop = document.getElementById('active-modal-backdrop');
-  const sheet = document.getElementById('active-modal-sheet');
+  const previous = root.firstElementChild;
+  const active = document.activeElement;
+  const opener = previous?.contains(active) ? modalOpeners.get(previous) : active;
+  root.innerHTML = '<dialog class="modal-layer" aria-modal="true"><div class="modal-backdrop" id="active-modal-backdrop"><div class="modal-sheet" id="active-modal-sheet" tabindex="-1"></div></div><div class="toast-status" role="status" aria-atomic="false" aria-relevant="additions" data-toast-status></div></dialog>';
+  const dialog = root.firstElementChild;
+  const backdrop = dialog.firstElementChild;
+  const sheet = backdrop.firstElementChild;
+  modalOpeners.set(dialog,opener);
   const close = () => {
-    root.innerHTML = '';
+    if (dialog.parentElement !== root) return;
+    if (dialog.open) dialog.close();
+    dialog.remove();
+    if (!root.firstElementChild && opener?.isConnected && document.activeElement !== opener) {
+      opener.focus({preventScroll:true});
+    }
   };
-  backdrop.addEventListener('click', (e) => {
+  backdrop.addEventListener('click', e => {
     if (e.target === backdrop) close();
   });
-  renderFn(sheet, close);
+  dialog.addEventListener('cancel', e => {
+    e.preventDefault();
+    close();
+  });
+  dialog.addEventListener('keydown', e => {
+    if (e.key === 'Escape') {
+      // Let the active control and any per-sheet handler act first. Do not
+      // let the same Escape also close a background editor mode.
+      e.stopPropagation();
+      return;
+    }
+    if (e.key !== 'Tab' || e.defaultPrevented || !dialog.open) return;
+    const stops = modalTabStops(sheet);
+    const current = document.activeElement;
+    const first = stops[0], last = stops.at(-1);
+    if (!first || current === sheet || current === dialog || current === (e.shiftKey ? first : last)) {
+      e.preventDefault();
+      (e.shiftKey ? last || sheet : first || sheet).focus();
+    }
+  });
+  // Open before rendering so callers that explicitly focus an input keep doing
+  // so. Default to the sheet itself, not a destructive action or a text input.
+  dialog.showModal();
+  try { renderFn(sheet, close); } catch (error) { close(); throw error; }
+  if (!dialog.open || dialog.parentElement !== root) return;
+  for (const attr of ['aria-label','aria-labelledby','aria-describedby']) {
+    if (sheet.hasAttribute(attr)) {
+      dialog.setAttribute(attr,sheet.getAttribute(attr));
+      sheet.removeAttribute(attr);
+    }
+  }
+  if (sheet.getAttribute('role') === 'dialog') sheet.removeAttribute('role');
+  if (!dialog.hasAttribute('aria-label') && !dialog.hasAttribute('aria-labelledby')) {
+    const title = Array.from(sheet.querySelectorAll('h1,h2,h3,h4,h5,h6')).find(el => el.textContent.trim());
+    if (title) {
+      if (!title.id) title.id = 'active-modal-title';
+      dialog.setAttribute('aria-labelledby',title.id);
+    } else {
+      dialog.setAttribute('aria-label','Действия «Фокуса»');
+    }
+  }
+  if (!sheet.contains(document.activeElement) || document.activeElement === sheet) {
+    sheet.querySelector('[autofocus]')?.focus({preventScroll:true});
+    if (document.activeElement === sheet || !sheet.contains(document.activeElement)) {
+      sheet.focus({preventScroll:true});
+    }
+  }
 }
 
 export function parseTimeMinutes(hhmm = '08:30') {

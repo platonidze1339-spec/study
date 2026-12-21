@@ -167,6 +167,11 @@ export function accountStage() {
   return readyUser === cloudSession.user.id ? 'ready' : 'loading';
 }
 
+// Local UI state may be scoped to this verified account without reading credentials.
+export function activeStudyAccountId() {
+  return accountStage()==='ready'?cloudSession.user.id:null;
+}
+
 export function signInStudy(email, password) {
   return (async () => {
     if (localStore.idbFallbackActive) throw Error('Для входа нужен доступ к хранилищу браузера.');

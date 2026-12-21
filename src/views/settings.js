@@ -1,12 +1,13 @@
 import { store } from '../store/db.js';
 import { mountStudyModels } from '../utils/generate.js';
 import { mountSupabase } from '../store/supabase.js';
-import { ICONS, escapeHtml, showToast } from '../utils/helpers.js';
+import { ICONS, escapeHtml, openModal, showToast } from '../utils/helpers.js';
 import { openAddSubjectModal } from './home.js';
 
 export function renderSettingsView(container) {
   const subjects = store.getSubjects();
   const hiddenSubjects = store.state.hiddenSubjects || [];
+  const settingsSurface = container.closest('#app') || container;
   const profile = store.state.profile;
   const isDemo = store.mode === 'demo';
   const student = !isDemo && store.workspace.student;
@@ -38,6 +39,7 @@ export function renderSettingsView(container) {
         </div>
         <p class="study-muted" style="margin:10px 0 0">${store.isOge?'9 класс':'11 класс'} · ИИ и пробники настроены на ${store.examLabel}. У каждого экзамена свои планы, конспекты, расписание и результаты. При переключении они сохраняются.</p>
       </section>
+      <details class="settings-group"><summary>Режим работы и интерфейс</summary>
       <!-- Workspace Mode Toggle (Demo vs Personal Clean Mode) -->
       <div class="card" style="margin-bottom:22px; padding:18px 20px;">
         <div style="display:flex; align-items:center; justify-content:space-between; gap:16px;">
@@ -86,6 +88,7 @@ export function renderSettingsView(container) {
         </label>
       </div>
 
+      </details>
       <section id="study-ai" class="card" style="margin-bottom:22px;padding:18px 20px;">
         <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;">
           <label for="study-model" class="section-title">Модель ИИ</label>
@@ -98,9 +101,79 @@ export function renderSettingsView(container) {
 
       <section id="cloud" class="card" style="margin-bottom:22px;padding:18px 20px;"></section>
 
+      <!-- Subjects Management -->
+      <div class="section-header">
+        <h2 class="section-title">Мои предметы (${subjects.length})</h2>
+        <button class="section-link" id="set-add-subj">+ Добавить свой</button>
+      </div>
+
+      <p class="study-muted" id="subject-visibility-help">${subjects.length<=1
+        ? 'Оставьте хотя бы один предмет. Добавьте ещё один, чтобы скрыть текущий.'
+        : 'При скрытии сохраняются план, материалы и черновики. Вернуть предмет можно ниже, в «Скрытых предметах».'}</p>
+      <div class="plan-list" style="margin-bottom:22px;">
+        ${subjects
+          .map(
+            (s) => `
+          <div class="plan-item" style="justify-content:space-between;">
+            <div style="display:flex; align-items:center; gap:12px; min-width:0;">
+              <div class="subject-icon" style="width:34px; height:34px; border-radius:10px; background:${s.softBg}; color:${s.color};">
+                ${ICONS[s.icon] || ICONS.book}
+              </div>
+              <div style="min-width:0;">
+                <div style="font-weight:650; font-size:15.5px;">${escapeHtml(s.name)}</div>
+                <div style="font-size:12.5px; color:var(--text-secondary);">
+                  Тем в плане: ${s.topics.length}
+                  ${store.isOge ? `<label style="display:inline-flex;align-items:center;gap:4px">Цель
+                    <select class="ege-input" style="width:auto;padding:5px 8px" data-oge-target="${escapeHtml(s.id)}" aria-label="Целевая отметка · ${escapeHtml(s.name)}">
+                      ${[3,4,5].map(n=>`<option ${s.targetScore===n?'selected':''}>${n}</option>`).join('')}
+                    </select></label>` : ` · Цель: ${s.targetScore}+`}
+                </div>
+              </div>
+            </div>
+
+            <button class="btn btn-soft btn-sm" type="button" data-hide-subject="${escapeHtml(s.id)}"
+              aria-label="Скрыть предмет «${escapeHtml(s.name)}»" ${subjects.length<=1?'disabled aria-describedby="subject-visibility-help"':''}>
+              Скрыть
+            </button>
+          </div>
+        `
+          )
+          .join('')}
+      </div>
+
+      ${hiddenSubjects.length ? `<details class="card" data-hidden-subjects style="margin-bottom:20px">
+        <summary>Скрытые предметы (${hiddenSubjects.length})</summary>
+        ${hiddenSubjects.map(subject=>`<div class="flow-row" style="justify-content:space-between;margin-top:12px">
+          <span>${escapeHtml(subject.name)}</span>
+          <button class="btn btn-soft btn-sm" type="button" data-restore-subject="${escapeHtml(subject.id)}"
+            aria-label="Вернуть предмет «${escapeHtml(subject.name)}»">Вернуть</button>
+        </div>`).join('')}
+      </details>` : ''}
+
+      <!-- Goals & Exam Countdown -->
+      <div class="section-header">
+        <h2 class="section-title">Цели и фокус</h2>
+      </div>
+
+      <div class="card" style="margin-bottom:22px;">
+        <div style="display:grid; grid-template-columns:1fr 1fr; gap:12px;">
+          <div class="form-group" style="margin:0;">
+            <label class="form-label">Дата ${store.examLabel} (отсчёт)</label>
+            <input class="ege-input" type="date" id="set-exam-date" value="${escapeHtml(profile.examDate || '')}" />
+          </div>
+          <div class="form-group" style="margin:0;">
+            <label class="form-label">Дневная цель фокуса (мин)</label>
+            <input class="ege-input" type="number" min="15" max="600" id="set-goal-min" value="${profile.dailyGoalMinutes || 120}" />
+          </div>
+        </div>
+        <button class="btn btn-primary btn-sm" id="set-save-goals" style="margin-top:12px;">Сохранить параметры</button>
+      </div>
+
+      <!-- Local snapshots, portable backups, and scoped reset -->
+      <details class="settings-group"><summary>Резервные копии, перенос и сброс</summary>
       <!-- IndexedDB Reliability & Snapshots Section -->
       <div class="section-header" style="margin-top:6px;">
-        <h2 class="section-title">Надёжность хранения (IndexedDB)</h2>
+        <h2 class="section-title">Снимки на этом устройстве</h2>
         <button class="section-link" id="btn-create-snap">+ Создать копию</button>
       </div>
 
@@ -124,94 +197,35 @@ export function renderSettingsView(container) {
 
         <div id="save-diagnostics" style="font-size:13px;margin-top:12px;color:var(--text-secondary)"></div>
         <div id="snapshots-list-mount" style="margin-top:12px; font-size:13.5px; color:var(--text-secondary);">
-          Загрузка контрольных точек восстановления...
+          Снимки хранятся только в этом браузере на устройстве.
         </div>
       </div>
 
-      <!-- Subjects Management -->
       <div class="section-header">
-        <h2 class="section-title">Мои предметы (${subjects.length})</h2>
-        <button class="section-link" id="set-add-subj">+ Добавить свой</button>
-      </div>
-
-      <div class="plan-list" style="margin-bottom:22px;">
-        ${subjects
-          .map(
-            (s) => `
-          <div class="plan-item" style="justify-content:space-between;">
-            <div style="display:flex; align-items:center; gap:12px; min-width:0;">
-              <div class="subject-icon" style="width:34px; height:34px; border-radius:10px; background:${s.softBg}; color:${s.color};">
-                ${ICONS[s.icon] || ICONS.book}
-              </div>
-              <div style="min-width:0;">
-                <div style="font-weight:650; font-size:15.5px;">${escapeHtml(s.name)}</div>
-                <div style="font-size:12.5px; color:var(--text-secondary);">
-                  Тем в плане: ${s.topics.length}
-                  ${store.isOge ? `<label style="display:inline-flex;align-items:center;gap:4px">Цель
-                    <select class="ege-input" style="width:auto;padding:5px 8px" data-oge-target="${escapeHtml(s.id)}" aria-label="Целевая отметка · ${escapeHtml(s.name)}">
-                      ${[3,4,5].map(n=>`<option ${s.targetScore===n?'selected':''}>${n}</option>`).join('')}
-                    </select></label>` : ` · Цель: ${s.targetScore}+`}
-                </div>
-              </div>
-            </div>
-
-            <button class="btn btn-soft btn-sm" style="color:var(--ios-red);" data-remove-subj="${s.id}">
-              Убрать
-            </button>
-          </div>
-        `
-          )
-          .join('')}
-      </div>
-
-      ${hiddenSubjects.length ? `<details class="card" style="margin-bottom:20px">
-        <summary>Скрытые предметы (${hiddenSubjects.length})</summary>
-        ${hiddenSubjects.map((subject,index)=>`<div class="flow-row" style="justify-content:space-between;margin-top:12px">
-          <span>${escapeHtml(subject.name)}</span>
-          <button class="btn btn-soft btn-sm" data-restore-subject="${index}">Вернуть</button>
-        </div>`).join('')}
-      </details>` : ''}
-
-      <!-- Goals & Exam Countdown -->
-      <div class="section-header">
-        <h2 class="section-title">Цели и фокус</h2>
-      </div>
-
-      <div class="card" style="margin-bottom:22px;">
-        <div style="display:grid; grid-template-columns:1fr 1fr; gap:12px;">
-          <div class="form-group" style="margin:0;">
-            <label class="form-label">Дата ${store.examLabel} (отсчёт)</label>
-            <input class="ege-input" type="date" id="set-exam-date" value="${escapeHtml(profile.examDate || '')}" />
-          </div>
-          <div class="form-group" style="margin:0;">
-            <label class="form-label">Дневная цель фокуса (мин)</label>
-            <input class="ege-input" type="number" min="15" max="600" id="set-goal-min" value="${profile.dailyGoalMinutes || 120}" />
-          </div>
-        </div>
-        <button class="btn btn-primary btn-sm" id="set-save-goals" style="margin-top:12px;">Сохранить параметры</button>
-      </div>
-
-      <!-- iOS Native Install & Full Backup -->
-      <div class="section-header">
-        <h2 class="section-title">iOS PWA и полный экспорт</h2>
+        <h2 class="section-title">Файл для переноса или хранения</h2>
       </div>
 
       <div class="card" style="display:flex; flex-direction:column; gap:12px;">
         <div style="font-size:14px; color:var(--text-secondary); line-height:1.5;">
-          <b>Установка на iPhone:</b> откройте приложение в Safari → нажмите <b>«Поделиться»</b> → <b>«На экран „Домой“»</b>. Экспорт и восстановление охватывают оба экзамена. Экспорт JSON включает все планы, конспекты, вставленные тесты, пробники и прикреплённые изображения из IndexedDB.
+          Копия JSON включает учебные данные ЕГЭ и ОГЭ в текущем режиме и доступные изображения.
+          Копия личного режима может содержать анкету ученика. Храните файл там, где он доступен только вам.
         </div>
 
         <div style="display:flex; gap:10px; flex-wrap:wrap; padding-top:6px; border-top:1px solid var(--border-hairline);">
-          <button class="btn btn-soft-blue btn-sm" id="btn-export-json">Экспорт полного бэкапа (.json)</button>
-          <label class="btn btn-soft btn-sm" style="cursor:pointer;">
-            <span>Импорт бэкапа</span>
-            <input type="file" id="inp-import-json" accept="application/json" style="display:none;" />
-          </label>
-          <button class="btn btn-soft btn-sm" style="color:var(--ios-red); margin-left:auto;" id="btn-reset-mode">
+          <button class="btn btn-soft-blue btn-sm" id="btn-export-json">Скачать копию JSON</button>
+          <button type="button" class="btn btn-soft btn-sm" id="btn-choose-backup">Выбрать файл копии…</button>
+          <input type="file" id="inp-import-json" accept=".json,application/json" hidden />
+        </div>
+        <p class="study-muted" id="backup-file-status" role="status"></p>
+        <p class="study-muted">Сброс ниже касается только выбранного экзамена. Восстановление из файла охватывает оба.</p>
+        <div class="study-actions">
+          <button class="btn btn-soft btn-sm" style="color:var(--ios-red);" id="btn-reset-mode">
             ${isDemo ? 'Сбросить демо-данные' : 'Очистить личный режим'} · ${store.examLabel}
           </button>
         </div>
       </div>
+      <p class="study-muted">Для установки на iPhone откройте «Фокус» в Safari, нажмите «Поделиться» и выберите «На экран „Домой“».</p>
+      </details>
     </div>
   `;
 
@@ -275,10 +289,12 @@ export function renderSettingsView(container) {
 
   container.querySelectorAll('[data-restore-subject]').forEach(button => {
     button.onclick = () => {
-      const [subject] = hiddenSubjects.splice(Number(button.dataset.restoreSubject), 1);
-      subjects.push(subject);
-      if (!hiddenSubjects.length) delete store.state.hiddenSubjects;
-      store.save(false, true);
+      const subject = store.restoreHiddenSubject(button.dataset.restoreSubject);
+      if (!subject) return;
+      const trigger = Array.from(settingsSurface.querySelectorAll('[data-hide-subject]'))
+        .find(node=>node.dataset.hideSubject===subject.id);
+      trigger?.focus();
+      showToast(`Предмет «${subject.name}» возвращён`);
     };
   });
 
@@ -287,16 +303,16 @@ export function renderSettingsView(container) {
     store.save(true,true);
   });
 
-  container.querySelectorAll('[data-remove-subj]').forEach((btn) => {
-    btn.onclick = () => {
-      if (subjects.length <= 1) {
-        showToast('Оставьте хотя бы один предмет');
-        return;
+  container.querySelectorAll('[data-hide-subject]').forEach(button => {
+    button.onclick = () => {
+      const subject = store.hideSubject(button.dataset.hideSubject);
+      if (!subject) return;
+      const hidden = settingsSurface.querySelector('[data-hidden-subjects]');
+      if (hidden) {
+        hidden.open = true;
+        hidden.querySelector('summary')?.focus();
       }
-      const sid = btn.getAttribute('data-remove-subj');
-      const s = store.getSubject(sid);
-      store.deleteSubject(sid);
-      showToast(`Предмет «${s?.name || ''}» убран`);
+      showToast(`Предмет «${subject.name}» скрыт. Материалы сохранены.`);
     };
   });
 
@@ -313,22 +329,7 @@ export function renderSettingsView(container) {
     catch (error) { showToast(error.message); }
   };
 
-  container.querySelector('#inp-import-json').addEventListener('change', (e) => {
-    const file = e.target.files?.[0];
-    if (!file) return;
-    const reader = new FileReader();
-    reader.onload = async () => {
-      if (!container.contains(e.target) || !e.target.isConnected) return;
-      if (!confirm('Заменить текущие данные выбранной копией? Перед импортом будет создан снимок.')) return;
-      try {
-        await store.importFullBackupJson(String(reader.result));
-        showToast('Данные и изображения восстановлены в IndexedDB');
-      } catch (err) {
-        showToast(`Ошибка импорта: ${err.message}`);
-      }
-    };
-    reader.readAsText(file);
-  });
+  bindStudyBackupImport(container);
 
   container.querySelector('#btn-reset-mode').onclick = async () => {
     if (!confirm(`Сбросить данные ${store.examLabel} в текущем режиме? Личные изменения синхронизируются с другими устройствами.`)) return;
@@ -340,6 +341,95 @@ export function renderSettingsView(container) {
         : 'Личный режим очищен (перед сбросом создан авто-снапшот)'
     );
   };
+}
+
+export function bindStudyBackupImport(container, showPreview=openModal) {
+  const input=container.querySelector('#inp-import-json');
+  const choose=container.querySelector('#btn-choose-backup');
+  const status=container.querySelector('#backup-file-status');
+  const modeName={demo:'Демо-режим',personal:'Личный режим'};
+  let selection=0, applying=false;
+  choose.onclick=()=>input.click();
+  input.addEventListener('change',async()=>{
+    const file=input.files?.[0];
+    input.value=''; // The same file can be selected again after cancel or error.
+    if (!file || applying) return;
+    const attempt=++selection;
+    const context={mode:store.mode,workspace:store.workspace,state:store.state,change:store.change};
+    const connected=()=>input.isConnected && container.contains(input);
+    const current=()=>connected() && selection===attempt && store.mode===context.mode &&
+      store.workspace===context.workspace && store.state===context.state && store.change===context.change;
+    const changed='Данные или режим изменились. Выберите файл ещё раз.';
+    status.textContent='Проверяем файл…';
+    let raw,preview,error;
+    try {
+      raw=await file.text();
+      if (!current()) { if(connected() && selection===attempt) status.textContent=changed; return; }
+      preview=await store.previewFullBackupJson(raw);
+    } catch (err) {
+      error=raw===undefined?'Не удалось прочитать файл. Выберите его ещё раз.':err.message;
+    }
+    if (!current()) { if(connected() && selection===attempt) status.textContent=changed; return; }
+    status.textContent='';
+    if (document.activeElement===input || document.activeElement===document.body) choose.focus({preventScroll:true});
+    showPreview((sheet,close)=>{
+      const images=preview?.images;
+      const canRestore=preview?.storageReady && images.missing===0;
+      const total=images ? images.inFile+images.onDevice+images.missing : 0;
+      const date=preview?.exportedAt ? new Date(preview.exportedAt).toLocaleString('ru-RU',{
+        day:'numeric',month:'long',year:'numeric',hour:'2-digit',minute:'2-digit',timeZoneName:'short'
+      }) : 'Не указана';
+      sheet.setAttribute('aria-describedby','backup-preview-file');
+      sheet.innerHTML=`<section class="flow-list" data-backup-preview>
+        <h3>${error?'Не удалось проверить копию':'Проверьте резервную копию'}</h3>
+        <p class="study-muted" id="backup-preview-file" style="overflow-wrap:anywhere">${escapeHtml(file.name)}</p>
+        ${error?`<p role="alert">${escapeHtml(error)}</p>`:`
+          <p>Режим: <strong>${modeName[preview.mode]}</strong>${preview.sourceMode?'':' · в старом файле не указан'}<br>
+            Дата копии: ${escapeHtml(date)}</p>
+          ${preview.exams.map(exam=>`<div class="flow-row"><strong>${exam.label}</strong>
+            <span class="study-muted">Предметов: ${exam.subjects} · Тем: ${exam.topics} · Конспектов: ${exam.notes} · Карточек: ${exam.flashcards} · Тестов: ${exam.tests}</span>
+          </div>`).join('')}
+          ${preview.exams.length===1?`<p class="study-muted">ОГЭ: нет данных в файле.${context.workspace.oge?' При замене прежние данные ОГЭ не сохранятся.':''}</p>`:''}
+          <p>Изображений в файле: ${images.inFile} из ${total}.${images.onDevice?` На этом устройстве уже есть: ${images.onDevice}.`:''}</p>
+          ${images.missing?`<p role="alert">Недоступных изображений: ${images.missing}. Возьмите полную копию с исходного устройства. Данные не будут изменены.</p>`:''}
+          ${!preview.storageReady?'<p role="alert">Локальная база недоступна. Восстановление на этом устройстве пока невозможно.</p>':''}
+          ${canRestore?`<p>Копия заменит, а не объединит данные ЕГЭ и ОГЭ в текущем режиме. Перед заменой будет создан снимок на устройстве.
+            ${preview.mode==='personal'?'Если включена синхронизация, изменения могут появиться на других устройствах.':''}</p>`:''}
+        `}
+        <div class="study-actions">
+          <button type="button" class="btn btn-soft" data-backup-cancel autofocus>${canRestore?'Отмена':'Закрыть'}</button>
+          ${canRestore?'<button type="button" class="btn btn-primary" data-backup-apply>Заменить данные копией</button>':''}
+        </div></section>`;
+      sheet.querySelector('[data-backup-cancel]').onclick=close;
+      const restore=sheet.querySelector('[data-backup-apply]');
+      if (!restore) return;
+      restore.onclick=async()=>{
+        if (applying || !sheet.isConnected) return;
+        if (!current() || store.busy) {
+          close();
+          if (connected()) status.textContent=changed;
+          return;
+        }
+        applying=true;
+        choose.disabled=true;
+        close();
+        status.textContent='Восстанавливаем данные…';
+        try {
+          await store.importFullBackupJson(raw);
+          showToast('Данные восстановлены из копии');
+        } catch (err) {
+          if (connected()) status.textContent='Копия не восстановлена.';
+          showToast(`Копия не восстановлена: ${err.message}`);
+        } finally {
+          applying=false;
+          if (connected()) {
+            choose.disabled=false;
+            if (status.textContent==='Восстанавливаем данные…') status.textContent='';
+          }
+        }
+      };
+    });
+  });
 }
 
 async function loadDiagnosticsAndSnapshots(container) {

@@ -148,8 +148,14 @@ export function renderScheduleView(container) {
 
   container.querySelectorAll('[data-day-idx]').forEach((btn) => {
     btn.onclick = () => {
-      selectedDay = Number(btn.getAttribute('data-day-idx'));
+      const nextDay=Number(btn.getAttribute('data-day-idx'));
+      const changed=selectedDay!==nextDay;
+      selectedDay=nextDay;
       renderScheduleView(container);
+      if (changed) {
+        const panel=container.querySelector('.plan-list,.empty-state');
+        if(panel) panel.dataset.enterMotion='panel';
+      }
     };
   });
 

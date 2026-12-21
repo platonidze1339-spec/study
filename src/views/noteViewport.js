@@ -37,9 +37,9 @@ export function revealNoteLine(field, atEnd = false) {
   }
 }
 
-export function updateNoteViewport(view) {
+export function updateNoteViewport(view, creatingEditor = false) {
   const editor = view?.querySelector('#editor-paste-zone');
-  if (!editor) {
+  if (!view || (!editor && !creatingEditor)) {
     view?.classList.remove('notes-view', 'notes-keyboard', 'notes-compact');
     return;
   }
@@ -47,7 +47,7 @@ export function updateNoteViewport(view) {
   const viewport = window.visualViewport;
   const height = Math.round(viewport?.height || window.innerHeight);
   const field = document.activeElement;
-  const editing = editor.contains(field) && field.matches('[contenteditable], [data-formula-input]');
+  const editing = editor?.contains(field) && field.matches('[contenteditable], [data-formula-input]');
   // Browser chrome and pinch zoom can also shrink the visual viewport.
   const lostHeight = window.innerHeight - height * (viewport?.scale || 1);
   const keyboard = editing && lostHeight > (view.classList.contains('notes-keyboard') ? 90 : 120);
@@ -66,7 +66,7 @@ export function updateNoteViewport(view) {
   setNotePixels(view, '--notes-height', height);
   updateNotePan(view);
 
-  if (editor.classList.contains('editor-side')) {
+  if (editor?.classList.contains('editor-side')) {
     // At either end of the tool list let the swipe continue on the page.
     const rail = editor.querySelector('.editor-toolbar');
     if (rail && rail.style.overscrollBehaviorY !== 'auto') rail.style.overscrollBehaviorY = 'auto';

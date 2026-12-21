@@ -58,8 +58,8 @@ export function noteCollection(subject,topic,settings,go) {
   const list=[];
   const template=document.createElement('template');
   for(const t of subject.topics.filter(t=>t.id===topic.id || (topic.module && t.module===topic.module))) {
-    store.getTopicNote(t.id)?.blocks.forEach((b,index)=>{
-      const add=(key,title,context)=>list.push({t,index,key,title,context});
+    for(const {id,note} of store.topicNotebooks(subject.id,t.id)) note.blocks.forEach((b,index)=>{
+      const add=(key,title,context)=>list.push({t,index,key,title,context,id});
       for(const comment of b.comments || []) add('comments',comment.text,comment.quote);
       if(b.type==='chronology') for(const node of b.nodes) {
         if(node.dates) add('blue',node.dates,node.name);
@@ -91,7 +91,7 @@ export function noteCollection(subject,topic,settings,go) {
         for(const row of matches) {
           const btn=document.createElement('button');btn.className='note-result';
           btn.innerHTML=`<small>${escapeHtml(row.t.title)}</small><b>${escapeHtml(row.title)}</b><span>${escapeHtml(row.context)}</span>`;
-          btn.onclick=()=>{close();go(row.t,row.index);};box.append(btn);
+          btn.onclick=()=>{close();go(row.t,row.index,row.id);};box.append(btn);
         }
       };
       select.onchange();
@@ -174,19 +174,18 @@ export function updateStudyBlock(b,action,i) {
   if(b.type==='chain') rows.forEach(([c],n)=>{c.level=n?Math.max(0,Math.min(6,level(n-1)+1,level(n))):0;});
 }
 
-export function notebookScratch(mount,topic,insert) {
-  const key='scratch.'+store.mode+'.'+topic.id;
+export function notebookScratch(mount,topic,insert,key='scratch.'+store.mode+'.'+topic.id,isCurrent=()=>true) {
   const panel=document.createElement('aside');
   panel.className='nb-scratch';
   panel.innerHTML=`<div class="study-heading"><b>Черновик</b><button class="nb-chip" data-close>Закрыть</button></div>
     <textarea class="ege-input" rows="6" placeholder="Сохраняется на этом устройстве"></textarea>
     <button class="btn btn-soft-blue btn-sm" data-add>Вставить в конспект</button>`;
   const text=panel.querySelector('textarea');
-  text.value=readNotebookSetting(key,'');
-  text.oninput=()=>writeNotebookSetting(key,text.value);
+  text.value=key?readNotebookSetting(key,''):'';
+  text.oninput=()=>{if(key && isCurrent()) writeNotebookSetting(key,text.value);};
   panel.querySelector('[data-close]').onclick=()=>panel.remove();
   panel.querySelector('[data-add]').onclick=()=>{
-    if(text.value.trim()) insert([{type:'p',id:uid('blk'),html:escapeHtml(text.value).replace(/\n/g,'<br>')}]);
+    if(isCurrent() && text.value.trim()) insert([{type:'p',id:uid('blk'),html:escapeHtml(text.value).replace(/\n/g,'<br>')}]);
   };
   mount.append(panel);text.focus();
 }

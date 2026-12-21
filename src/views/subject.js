@@ -1,6 +1,7 @@
+import {promptGuidance} from '../utils/promptGuidance.js';
 import { examContext } from '../utils/oge.js';
 import { blockText } from '../utils/noteBlocks.js';
-import { renderCardSession } from './review.js';
+import { cardKeyboardActivation, focusCardKeyboardControl, renderCardSession } from './review.js';
 import { addStudyButton, copyStudyPrompt, promptWithWishes } from '../utils/generate.js';
 import { buildPlanPrompt, parseStudyPlan } from '../utils/studyPlan.js';
 import { store } from '../store/db.js';
@@ -13,15 +14,18 @@ import {
 } from '../utils/aiJsonParser.js';
 import { renderTopicNotesEditor } from './editor.js';
 import {
-  renderTopicTestsView, renderActiveTestRunner, buildModuleFinal, moduleFinalId,
+  renderTopicTestsView, warmupTest, renderActiveTestRunner, buildModuleFinal, moduleFinalId,
   buildModulePrompt, checkModuleSet, moduleFinalFromSet
 } from './tests.js';
-import { dropDrafts } from '../utils/practice.js';
+import { dropDrafts, topicScores, lastMaterial } from '../utils/practice.js';
 import { openStudySet, studySetNotes } from './studySets.js';
 import { openPlanOrder } from './planOrder.js';
 import { trainersFor } from '../utils/trainerCatalog.js';
 import { openNoteSearch } from './noteSearch.js';
+import { revealNoteLine } from './noteViewport.js';
+import { renderTopicNoteChooser, topicNoteEditorActionMarkup, topicNoteStickyBackMarkup } from './noteChooser.js';
 
+const planMountScopes = new WeakMap();
 const topicLevels={difficulty:['Сложность','Лёгкая','Средняя','Сложная'],priority:['Приоритет','Низкий','Обычный','Высокий']};
 function topicLevelFields(topic={}) {
   return '<div class="topic-levels">'+Object.entries(topicLevels).map(([field,labels])=>
@@ -83,30 +87,35 @@ export function renderSubjectView(container, nav, viewState) {
     return;
   }
   const activeTopic = store.getActiveTopic(subject.id);
+  if (activeTopic && ['cards','tests'].includes(subTab)) {
+    lastMaterial.set(store.state,{subjectId,topicId:activeTopic.id,tab:subTab});
+  }
   const totalTopics = subject.topics.length;
   const doneTopics = subject.topics.filter((t) => t.completed).length;
   const activeIdx = activeTopic ? subject.topics.findIndex((t) => t.id === activeTopic.id) : -1;
 
-  const noteExists = activeTopic ? Boolean(store.getTopicNote(activeTopic.id)) : false;
+  const notebooks = activeTopic ? store.topicNotebooks(subject.id, activeTopic.id) : [];
+  const noteExists = notebooks.length !== 0;
+  let beforeNotesLeave = () => true;
   const moduleTests = activeTopic ? store.getTestsForModule(subject.id, activeTopic.id) : [];
   const topicCards = activeTopic ? store.getFlashcards(activeTopic.id) : [];
 
   container.innerHTML = `
     <div class="ios-topbar">
       <div class="ios-topbar-inner">
-        <button class="btn btn-soft btn-sm" id="btn-back-home" aria-label="Главная" style="padding:6px 11px;">
+        <button class="btn btn-soft btn-sm" id="btn-back-home" aria-label="Главная" style="padding:6px var(--subject-home-inline,11px);">
           <span style="width:16px;height:16px;display:inline-flex;">${ICONS.chevronLeft}</span>
           <span>Главная</span>
         </button>
 
-        <div style="display:flex; align-items:center; gap:8px; min-width:0;">
+        <div data-subject-top-label style="display:flex; align-items:center; gap:8px; min-width:0;">
           <span style="width:10px;height:10px;border-radius:50%;background:${subject.color};flex-shrink:0;"></span>
           <span style="font-weight:650; font-size:16px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis;">
             <span class="subject-long">${escapeHtml(subject.name)}</span><span class="subject-short">${escapeHtml(subject.shortName || subject.name)}</span>
           </span>
         </div>
 
-        <div style="display:flex; align-items:center; gap:6px;">
+        <div data-subject-top-actions style="display:flex; align-items:center; gap:var(--subject-action-gap,6px);">
           <button class="icon-btn" id="btn-subj-timer" title="Фокус по предмету">
             <span style="width:17px;height:17px;display:inline-flex;">${ICONS.timer}</span>
           </button>
@@ -125,11 +134,11 @@ export function renderSubjectView(container, nav, viewState) {
         <button class="segment-btn ${subTab === 'notes' ? 'active' : ''}" data-subtab="notes">
           Конспект ${noteExists ? '•' : ''}
         </button>
-        <button class="segment-btn ${subTab === 'tests' ? 'active' : ''}" data-subtab="tests">
-          Тесты <span class="tabular" style="opacity:0.65;">${moduleTests.length}</span>
-        </button>
         <button class="segment-btn ${subTab === 'cards' ? 'active' : ''}" data-subtab="cards">
           Карточки <span class="tabular" style="opacity:0.65;">${topicCards.length}</span>
+        </button>
+        <button class="segment-btn ${subTab === 'tests' ? 'active' : ''}" data-subtab="tests">
+          Тесты <span class="tabular" style="opacity:0.65;">${moduleTests.length}</span>
         </button>
       </div>
 
@@ -138,11 +147,14 @@ export function renderSubjectView(container, nav, viewState) {
           ? `
         <div class="topic-context-bar">
           <div class="topic-context-info">
+            <div class="topic-motion-copy">
             <div class="topic-context-label">
               <span style="width:7px;height:7px;border-radius:50%;background:${subject.color};display:inline-block;"></span>
               <span>${activeTopic.parentId ? 'Подтема' : 'Тема'} ${activeIdx + 1} из ${totalTopics}${activeTopic.completed ? ' · Закрыта' : ''}</span>
             </div>
             <div class="topic-context-name">${escapeHtml(activeTopic.title)}</div>
+            </div>
+            <button class="section-link topic-practice" id="topic-practice">Закрепить тему →</button>
           </div>
           <div style="display:flex; align-items:center; gap:5px; flex-shrink:0;">
             <button class="icon-btn" id="btn-prev-topic" ${activeIdx <= 0 ? 'disabled style="opacity:0.35;"' : ''} title="Предыдущая тема">
@@ -164,29 +176,71 @@ export function renderSubjectView(container, nav, viewState) {
     </div>
   `;
 
-  container.querySelector('#btn-back-home').onclick = () => nav.navigate('home');
+  container.querySelector('#btn-back-home').onclick = () => { if (beforeNotesLeave()) nav.navigate('home'); };
   container.querySelector('#btn-subj-timer').onclick = () => nav.startFocusTimer(25, subject.id);
   container.querySelector('#btn-add-topic').onclick = () => openAddTopicModal(subject);
 
   container.querySelectorAll('[data-subtab]').forEach((btn) => {
     btn.onclick = () => {
-      nav.openSubject(subject.id, btn.getAttribute('data-subtab'));
+      if (beforeNotesLeave()) nav.openSubject(subject.id, btn.getAttribute('data-subtab'));
     };
   });
 
-  container.querySelector('#btn-prev-topic')?.addEventListener('click', () => {
-    if (activeIdx > 0) {
-      store.setActiveTopic(subject.id, subject.topics[activeIdx - 1].id);
-    }
-  });
-
-  container.querySelector('#btn-next-topic')?.addEventListener('click', () => {
-    if (activeIdx < totalTopics - 1) {
-      store.setActiveTopic(subject.id, subject.topics[activeIdx + 1].id);
-    }
-  });
+  const stepTopic=(event,direction)=>{
+    const target=activeIdx>=0 && subject.topics[activeIdx+direction];
+    if(!target || !container.isConnected || !event.currentTarget.isConnected || !beforeNotesLeave()) return;
+    nav.changeSubjectTopic(subject.id,target.id,direction,cardKeyboardActivation(event));
+  };
+  container.querySelector('#btn-prev-topic')?.addEventListener('click',event=>stepTopic(event,-1));
+  container.querySelector('#btn-next-topic')?.addEventListener('click',event=>stepTopic(event,1));
 
   const mount = container.querySelector('#subject-tab-mount');
+  container.querySelector('#topic-practice')?.addEventListener('click',()=>{
+    if (!beforeNotesLeave()) return;
+    const errors=store.state.mistakes.filter(m=>m.subjectId===subjectId && m.topicId===activeTopic.id);
+    const tests=moduleTests.filter(t=>t.topicId===activeTopic.id);
+    const quiz=warmupTest(subject,tests);
+    const back=()=>nav.openSubject(subjectId,subTab);
+    const create=(tab,anchor)=>{
+      nav.openSubject(subjectId,tab);
+      document.querySelector(`[data-create-for="${anchor}"]`)?.click();
+    };
+    const run=test=>renderActiveTestRunner(container.querySelector('.page-container'),subject,activeTopic,test,'practice',{
+      exitLabel:'К теме',backResultsLabel:'К теме',onExit:back,
+      onDrillMistakes:()=>nav.navigate('review',{subjectId,drill:true})
+    });
+    openModal((sheet,close)=>{
+      sheet.innerHTML=`<div class="flow-row"><h3>Закрепить тему</h3><button class="btn btn-soft btn-sm" data-close>Закрыть</button></div>
+        <p class="study-muted">${escapeHtml(activeTopic.title)}</p>
+        <div class="action-list">
+          ${errors.length?`<button class="btn btn-primary" data-errors>Ошибки · ${errors.length}</button>`:''}
+          <button class="btn btn-soft-blue" data-quiz>${quiz?'Блиц · '+quiz.questions.length:'Добавить тест'}</button>
+          <button class="btn btn-soft" data-deck>${topicCards.length?'Карточки · '+topicCards.length:'Добавить карточки'}</button>
+        </div>`;
+      sheet.querySelector('[data-close]').onclick=close;
+      sheet.querySelector('[data-errors]')?.addEventListener('click',()=>{
+        close();
+        run({id:'mistakes_topic_'+JSON.stringify([subjectId,activeTopic.id]),subjectId,isMistakeDrill:true,
+          title:'Ошибки · '+activeTopic.title,questions:errors.map(m=>({...m.question,_mistakeKey:m.key}))});
+      });
+      sheet.querySelector('[data-quiz]').onclick=()=>{
+        close();
+        if (quiz) run({...quiz,title:'Закрепление · '+activeTopic.title});
+        else create('tests','btn-copy-ai-prompt');
+      };
+      sheet.querySelector('[data-deck]').onclick=event=>{
+        const keyboard=cardKeyboardActivation(event);
+        close();
+        if (topicCards.length) renderCardSession(container.querySelector('.page-container'),
+          topicCards.map(card=>({subject,topic:activeTopic,card})),returnToTopic=>{
+            back();
+            if (returnToTopic) focusCardKeyboardControl(
+              container.isConnected ? container : document.getElementById('view-root'),'#topic-practice');
+          },keyboard);
+        else create('cards','btn-fc-ai-prompt');
+      };
+    });
+  });
   container.querySelector('#history-lab')?.addEventListener('click',()=>nav.navigate('trainers',{subjectId:subject.id,fromTab:subTab}));
 
   // Позволяем запустить блиц даже если в предмете не выбрана открытая тема
@@ -214,8 +268,83 @@ export function renderSubjectView(container, nav, viewState) {
   if (subTab === 'plan') {
     renderPlanSubTab(mount, subject, activeTopic, nav, options);
   } else if (subTab === 'notes') {
-    viewState.options = {};
-    renderTopicNotesEditor(mount, subject, activeTopic, nav, options.noteIndex);
+    const topicId = activeTopic.id;
+    const requested = typeof options.noteId === 'string';
+    const linked = requested && options.noteTopicId === topicId
+      ? notebooks.find(n => n.id === options.noteId) : undefined;
+    const hasIndex = Number.isInteger(options.noteIndex) && options.noteIndex >= 0;
+    const wantsBlock = typeof options.noteBlockId === 'string' && options.noteBlockId.length>0;
+    const scopedBlock = wantsBlock && options.noteTopicId === topicId;
+    const legacy = !requested && (wantsBlock ? scopedBlock
+      : hasIndex && (options.noteTopicId == null || options.noteTopicId === topicId))
+      ? notebooks.find(n => n.id === topicId) : undefined;
+    const invalidLink = (requested && !linked) || ((wantsBlock || hasIndex) && !linked && !legacy);
+    const keepPicker = options.notePickerTopicId === topicId || invalidLink;
+    const chosen = linked || legacy || (!keepPicker && notebooks.length === 1 ? notebooks[0] : undefined);
+    // Stable search results never fall back to a positional index if they become stale.
+    const searchTarget = scopedBlock && (linked || legacy)
+      ? {blockId:options.noteBlockId,keyboard:options.noteJumpKeyboard===true} : undefined;
+    const index = !wantsBlock && hasIndex && (linked || legacy) ? options.noteIndex : undefined;
+    const selected = chosen?.id;
+    const hasList = notebooks.length > 1;
+    const record = selected ? { noteId: selected, noteTopicId: topicId } : {};
+    lastMaterial.set(store.state, { subjectId, topicId, tab: subTab, ...record });
+
+    const open = (id, noteFocus) => nav.openSubject(subjectId, 'notes', { noteId: id, noteTopicId: topicId, noteFocus });
+    const add = () => {
+      if (!mount.isConnected || !beforeNotesLeave()) return;
+      const id = store.addTopicNotebook(subjectId, topicId);
+      if (id) open(id, 'new');
+      else showToast('Не удалось создать конспект. Откройте тему заново.');
+    };
+    if (!chosen && notebooks.length) {
+      viewState.options = keepPicker ? { notePickerTopicId: topicId } : {};
+      renderTopicNoteChooser(mount, notebooks, {
+        onOpen: (id, event) => {
+          if (mount.isConnected && notebooks.some(n => n.id === id)) {
+            open(id, cardKeyboardActivation(event) ? 'back' : undefined);
+          }
+        },
+        onAdd: add,
+        focusId: options.noteListFocus
+      });
+      return;
+    }
+    viewState.options = record;
+    const topActions = container.querySelector('[data-subject-top-actions]');
+    if (selected && hasList) topActions.insertAdjacentHTML('beforeend', topicNoteStickyBackMarkup());
+    const back = topActions.querySelector('[data-notes-back]');
+    renderTopicNotesEditor(mount, subject, activeTopic, nav, index, {
+      noteId: selected || topicId,
+      searchTarget,
+      controlsHtml: back ? '' : topicNoteEditorActionMarkup(),
+      onControls(editor, beforeLeave, isComposing) {
+        beforeNotesLeave = typeof beforeLeave === 'function' ? beforeLeave : () => true;
+        editor.querySelector('[data-notes-add]')?.addEventListener('click', add);
+        if (!back) return;
+        // The sticky control lives outside the editor's delegated IME guard.
+        const preventCompositionBlur = event => {
+          if (isComposing?.()) event.preventDefault();
+        };
+        back.onpointerdown = preventCompositionBlur;
+        back.onmousedown = preventCompositionBlur;
+        back.onclick = () => {
+          if (editor.isConnected && beforeNotesLeave()) nav.openSubject(subjectId, 'notes', { noteListFocus: selected });
+        };
+      }
+    });
+    if (linked && options.noteFocus === 'back') {
+      (back || mount.querySelector('[data-notes-add]'))?.focus({ preventScroll: true });
+    } else if (linked && options.noteFocus === 'new') {
+      const field = mount.querySelector('#editor-canvas [data-btype="p"] .note-editable[contenteditable="true"]');
+      if (field) {
+        // Keep the keyboard in the user's trusted add gesture; only reveal the line after route scroll.
+        field.focus({ preventScroll: true });
+        queueMicrotask(() => {
+          if (field.isConnected && document.activeElement === field) revealNoteLine(field);
+        });
+      }
+    }
   } else if (subTab === 'tests') {
     renderTopicTestsView(mount, subject, activeTopic, {...options,offerFinal:module=>offerModuleFinal(subject,module,nav)});
   } else if (subTab === 'cards') {
@@ -225,10 +354,24 @@ export function renderSubjectView(container, nav, viewState) {
 }
 
 function renderPlanSubTab(mount, subject, activeTopic, nav, options) {
+  const undoScope=options.planDeletionScope ??= {};
+  planMountScopes.set(mount,undoScope);
+  const undo=store.getPlanDeletionUndo(subject.id,undoScope);
+  const liveMount=()=>{
+    if(mount.isConnected) return mount;
+    const candidate=document.querySelector('#view-root #subject-tab-mount');
+    return planMountScopes.get(candidate)===undoScope ? candidate : null;
+  };
+  const deleteFromPlan=action=>{
+    if(!liveMount()) return;
+    options.focusPlanUndo=true;
+    if(!action()) options.focusPlanUndo=false;
+  };
+  const materialWarning='Если есть конспекты, карточки и тесты, они станут недоступны из плана. Связанные незавершённые попытки будут удалены.';
   const total = subject.topics.length;
   const done = subject.topics.filter((t) => t.completed).length;
   const pct = total > 0 ? Math.round((done / total) * 100) : 0;
-  const canBlitz = Boolean(store.buildClosedTopicsBlitzTest(subject.id, 1));
+  const {counts,canBlitz} = store.getTopicPlanTestSummary(subject.id);
 
   const groups = [];
   for (let i = 0; i < subject.topics.length; i++) {
@@ -245,8 +388,8 @@ function renderPlanSubTab(mount, subject, activeTopic, nav, options) {
   const allowClose=activeIndex>0 && subject.topics.slice(0,activeIndex).some(t=>!t.completed);
   const expanded=options.expanded ??= new Map();
   const resources=new Map(subject.topics.map(t=>[t.id,{
-    note:!!store.getTopicNote(t.id),cards:store.getFlashcards(t.id).length,
-    tests:store.getTestsForTopic(subject.id,t.id).length
+    note:store.topicNotebooks(subject.id,t.id).length>0,cards:store.getFlashcards(t.id).length,
+    tests:counts.get(t.id) || 0
   }]));
   const status=topic=>topic.completed?'done':
     topic===activeTopic || Object.values(resources.get(topic.id)).some(Boolean)?'active':'new';
@@ -262,6 +405,11 @@ function renderPlanSubTab(mount, subject, activeTopic, nav, options) {
 
       </div>
     </section>
+    ${undo?`
+    <section class="card flow-row" data-plan-delete-notice aria-label="Последнее удаление">
+      <p class="study-muted" data-plan-delete-status role="status">${undo.kind==='module'?'Модуль удалён из плана':'Тема удалена из плана'}: «${escapeHtml(undo.label)}». Отмена доступна, пока открыт этот план.</p>
+      <button type="button" class="btn btn-soft-blue" data-plan-undo>Отменить удаление</button>
+    </section>`:''}
     ${total?`<div class="plan-filters">
       <input type="search" class="ege-input" aria-label="Поиск по плану" placeholder="Тема или модуль" value="${escapeHtml(options.query || '')}">
       <select class="ege-input" aria-label="Фильтр тем">
@@ -279,6 +427,47 @@ function renderPlanSubTab(mount, subject, activeTopic, nav, options) {
     </div>`}`;
   const get=sel=>mount.querySelector(sel);
   get('#plan-search').onclick=()=>openNoteSearch(nav,subject);
+  const undoButton=get('[data-plan-undo]');
+  if(options.focusPlanUndo) {
+    options.focusPlanUndo=false;
+    undoButton?.focus();
+  }
+  if(undoButton) undoButton.onclick=async()=>{
+    if(liveMount()?.querySelector('[data-plan-undo]')!==undoButton) return;
+    undoButton.disabled=true;
+    const result=await store.undoPlanDeletion(subject.id,undoScope,()=>Boolean(liveMount()),undo);
+    const currentMount=liveMount();
+    const newerOffer=store.getPlanDeletionUndo(subject.id,undoScope);
+    if(!currentMount || (newerOffer && newerOffer!==undo)) return;
+    const fallback=currentMount.querySelector('#plan-search');
+    if(result==='restored') {
+      const current=store.getSubject(subject.id);
+      if(!current) return;
+      const index=undo.kind==='module'
+        ? [...new Set(current.topics.map(t=>t.module))].indexOf(undo.targetId)
+        : current.topics.findIndex(t=>t.id===undo.targetId);
+      const attr=undo.kind==='module'?'data-module-menu':'data-more';
+      const restored=index>=0 && currentMount.querySelector('['+attr+'="'+index+'"]');
+      const group=restored && restored.closest('details');
+      if(group) group.open=true;
+      (restored || fallback)?.focus();
+      return;
+    }
+    const status=currentMount.querySelector('[data-plan-delete-status]');
+    const button=currentMount.querySelector('[data-plan-undo]');
+    if(!button || !status) return;
+    if(result==='stale') {
+      status.textContent='Не удалось отменить: план или черновики уже изменились.';
+      button.remove();
+      fallback?.focus();
+    } else {
+      status.textContent=result==='storage'
+        ? 'Не удалось проверить сохранение на устройстве. После проверки можно повторить попытку.'
+        : 'Приложение сохраняет данные. Попробуйте ещё раз.';
+      button.disabled=false;
+      button.focus();
+    }
+  };
   get('#plan-order')?.addEventListener('click',()=>openPlanOrder(subject));
   get('#plan-ai').onclick=()=>openStudyPlanModal(subject);
   get('#btn-plan-blitz')?.addEventListener('click',()=>nav.openSubject(subject.id,'tests',{runBlitz:true}));
@@ -331,9 +520,11 @@ function renderPlanSubTab(mount, subject, activeTopic, nav, options) {
       };
     }));
     bind('[data-delete]',()=>{
+      if (!mount.isConnected) return;
       const children=subject.topics.some(t=>t.parentId===topic.id);
-      if(confirm('Удалить тему из плана?'+(children?' Подтемы останутся самостоятельными.':''))) {
-        store.deleteTopic(subject.id,topic.id);
+      const note=children?' Подтемы останутся самостоятельными.':'';
+      if(confirm('Удалить тему «'+topic.title+'» из плана? '+materialWarning+note)) {
+        deleteFromPlan(()=>store.deleteTopic(subject.id,topic.id,undoScope));
       }
     });
   });
@@ -358,13 +549,13 @@ function renderPlanSubTab(mount, subject, activeTopic, nav, options) {
     sheet.querySelector('[data-request]')?.addEventListener('click',()=>mark(true));
     sheet.querySelector('[data-unmark]')?.addEventListener('click',()=>mark(false));
     sheet.querySelector('[data-remove]').onclick=()=>{
-      if (!confirm(`Удалить модуль «${name}» из плана? Тем и подтем — ${ids.length}. Их материалы станут недоступны из плана. Незавершённые попытки по этим темам будут удалены.`)) return;
+      if (!mount.isConnected) {close();return;}
+      if (!confirm(`Удалить модуль «${name}» из плана? Тем и подтем — ${ids.length}. ${materialWarning}`)) return;
       close();
-      expanded.delete(module);
-      store.deleteModule(subject.id,module);
-      showToast('Модуль удалён из плана');
+      deleteFromPlan(()=>store.deleteModule(subject.id,module,undoScope));
     };
   });
+  const scores=new Map(topicScores(store,subject.id).map(row=>[row.topic.id,row]));
   const stack=get('.module-stack');
   function drawModules() {
     const term=(options.query || '').trim().toLowerCase().replaceAll('ё','е');
@@ -404,7 +595,9 @@ function renderPlanSubTab(mount, subject, activeTopic, nav, options) {
           const {note,cards,tests}=resources.get(topic.id);
           const parent=topic.parentId && !parents.has(topic.parentId) && subject.topics.find(t=>t.id===topic.parentId);
           const nested=topic.parentId && !parent;
+          const score=scores.get(topic.id);
           const hints=[
+            score?`<span class="topic-score" title="Средний результат последних попыток (${score.count})">По тестам · ${score.pct}%</span>`:'<span>Без оценки</span>',
             current?'<span class="topic-status">Текущая</span>':'',
             topic.reviewRequested?'<span class="topic-due">На повторении</span>':
               isTopicDueForReview(topic)?'<span class="topic-due">Пора повторить</span>':'',
@@ -532,12 +725,13 @@ function openStudyPlanModal(subject) {
   });
 }
 
-function renderFlashcardsSubTab(mount, subject, activeTopic, cardIndex = 0) {
+export function renderFlashcardsSubTab(mount, subject, activeTopic, cardIndex = 0) {
   let cards = store.getFlashcards(activeTopic.id);
   let idx = cardIndex;
   let flipped = false;
 
   const makeCardsPrompt = () => `Подготовка к ${examContext(subject)} Создай набор карточек активного припоминания (термины, даты, формулы, исключения) по предмету «${subject.name}» на тему «${activeTopic.title}».
+${promptGuidance(subject,'cards')}
 Верни ТОЛЬКО валидный JSON-массив строго такого формата (формулы можно писать в LaTeX внутри $...$):
 
 [
@@ -608,7 +802,7 @@ function renderFlashcardsSubTab(mount, subject, activeTopic, cardIndex = 0) {
       `
           : `
         <button class="btn btn-primary session-answer" id="practice-cards">Тренировка · ${cards.length}</button>
-        <button class="flashcard-stage" id="flashcard-box">
+        <button class="flashcard-stage" type="button" id="flashcard-box">
           <span class="micro-tag" style="margin-bottom:12px;">
             ${flipped ? 'Ответ / Оборот' : 'Вопрос / Термин'} · ${idx + 1} из ${cards.length}
           </span>
@@ -622,8 +816,11 @@ function renderFlashcardsSubTab(mount, subject, activeTopic, cardIndex = 0) {
 
         <div style="display:flex; align-items:center; justify-content:space-between; margin-top:14px; gap:10px;">
           <button class="btn btn-soft btn-sm" id="fc-prev" ${idx === 0 ? 'disabled style="opacity:0.4;"' : ''}>← Назад</button>
-          <button class="btn btn-soft btn-sm" id="fc-del" style="color:var(--ios-red);">Удалить</button>
           <button class="btn btn-soft btn-sm" id="fc-next" ${idx >= cards.length - 1 ? 'disabled style="opacity:0.4;"' : ''}>Дальше →</button>
+        </div>
+        <div class="study-actions" style="margin-top:8px;justify-content:center;">
+          <button type="button" class="btn btn-soft-blue btn-sm" id="fc-edit">Редактировать</button>
+          <button class="btn btn-soft btn-sm" id="fc-del" style="color:var(--ios-red);">Удалить</button>
         </div>
       `
       }
@@ -661,6 +858,70 @@ function renderFlashcardsSubTab(mount, subject, activeTopic, cardIndex = 0) {
       });
     };
 
+    mount.querySelector('#fc-edit')?.addEventListener('click',()=>{
+      if (!mount.isConnected) return;
+      const edit=store.beginFlashcardTextEdit(subject.id,activeTopic.id,cards[idx]);
+      if (!edit) return showToast('Карточка недоступна. Откройте тему заново.');
+      openModal((sheet,close)=>{
+        sheet.innerHTML=`<h3>Редактировать карточку</h3>
+          <p class="study-muted">Изменится только текст: график повторения и избранное сохранятся.</p>
+          <form data-card-edit>
+            <div class="form-group">
+              <label class="form-label" for="fc-edit-front">Лицевая сторона</label>
+              <textarea class="ege-input" id="fc-edit-front" rows="2" aria-required="true" aria-describedby="fc-edit-error"></textarea>
+            </div>
+            <div class="form-group">
+              <label class="form-label" for="fc-edit-back">Оборот</label>
+              <textarea class="ege-input" id="fc-edit-back" rows="3" aria-required="true" aria-describedby="fc-edit-error"></textarea>
+            </div>
+            <p class="study-muted" id="fc-edit-error" role="alert" hidden></p>
+            <div class="study-actions">
+              <button type="button" class="btn btn-soft" id="fc-edit-cancel">Отмена</button>
+              <button type="submit" class="btn btn-primary" id="fc-edit-save">Сохранить</button>
+            </div>
+          </form>`;
+        const front=sheet.querySelector('#fc-edit-front');
+        const back=sheet.querySelector('#fc-edit-back');
+        const error=sheet.querySelector('#fc-edit-error');
+        const save=sheet.querySelector('#fc-edit-save');
+        const setError=message=>{ error.textContent=message;error.hidden=!message; };
+        front.value=edit.front ?? '';
+        back.value=edit.back ?? '';
+        for (const field of [front,back]) field.oninput=()=>{
+          field.removeAttribute('aria-invalid');
+          if (!save.disabled) setError('');
+        };
+        sheet.querySelector('#fc-edit-cancel').onclick=close;
+        sheet.querySelector('[data-card-edit]').onsubmit=event=>{
+          event.preventDefault();
+          if (save.disabled) return;
+          const result=store.updateFlashcardText(edit,front.value,back.value);
+          if (result==='blank') {
+            const empty=[front,back].filter(field=>!field.value.trim());
+            empty.forEach(field=>field.setAttribute('aria-invalid','true'));
+            setError('Заполните обе стороны карточки.');
+            empty[0]?.focus({preventScroll:true});
+          } else if (result==='stale') {
+            save.disabled=true;
+            setError('Карточка изменилась или недоступна. Скопируйте свой текст, закройте окно и откройте карточку заново.');
+          } else if (result==='busy') {
+            setError('Дождитесь сохранения текущих данных и попробуйте ещё раз.');
+          } else if (result==='unchanged') {
+            close();
+          } else if (result==='saved') {
+            if (mount.isConnected) {
+              idx=store.getFlashcards(activeTopic.id).indexOf(edit.card);
+              draw();
+            }
+            close();
+            if (mount.isConnected) mount.querySelector('#fc-edit')?.focus({preventScroll:true});
+            else store.notify();
+          }
+        };
+        front.focus({preventScroll:true});
+      });
+    });
+
     addStudyButton(mount.querySelector('#btn-fc-ai-prompt'), 'Создать карточки', () => ({
       cards: true, prompt: makeCardsPrompt(), context: activeTopic.title,
       note:store.getTopicNote(activeTopic.id)?.blocks.map(blockText).join('\n').trim(),
@@ -672,12 +933,17 @@ function renderFlashcardsSubTab(mount, subject, activeTopic, cardIndex = 0) {
     }), {paste:mount.querySelector('#btn-fc-ai-paste'),manual:openCardModal});
     mount.querySelector('#btn-fc-ai-paste')?.addEventListener('click', openPasteCardsModal);
 
-    mount.querySelector('#practice-cards')?.addEventListener('click',()=>{
-      renderCardSession(mount,cards.map(card=>({subject,topic:activeTopic,card})),draw);
+    mount.querySelector('#practice-cards')?.addEventListener('click',event=>{
+      renderCardSession(mount,cards.map(card=>({subject,topic:activeTopic,card})),keyboard=>{
+        draw();
+        if (keyboard) focusCardKeyboardControl(mount,'#practice-cards');
+      },cardKeyboardActivation(event));
     });
-    mount.querySelector('#flashcard-box')?.addEventListener('click', () => {
+    mount.querySelector('#flashcard-box')?.addEventListener('click', event => {
+      const keyboard=cardKeyboardActivation(event);
       flipped = !flipped;
       draw();
+      if (keyboard) focusCardKeyboardControl(mount,'#flashcard-box');
     });
     const stage=mount.querySelector('#flashcard-box');
     if(stage) {
@@ -696,20 +962,17 @@ function renderFlashcardsSubTab(mount, subject, activeTopic, cardIndex = 0) {
         mount.querySelector(dx<0?'#fc-next':'#fc-prev').click();
       },{passive:false});
     }
-    mount.querySelector('#fc-prev')?.addEventListener('click', () => {
-      if (idx > 0) {
-        idx--;
-        flipped = false;
-        draw();
-      }
-    });
-    mount.querySelector('#fc-next')?.addEventListener('click', () => {
-      if (idx < cards.length - 1) {
-        idx++;
-        flipped = false;
-        draw();
-      }
-    });
+    const stepCard=(event,step,selector)=>{
+      const next=idx+step;
+      if (next<0 || next>=cards.length) return;
+      const keyboard=cardKeyboardActivation(event);
+      idx=next;
+      flipped=false;
+      draw();
+      if (keyboard) focusCardKeyboardControl(mount,selector,'#flashcard-box');
+    };
+    mount.querySelector('#fc-prev')?.addEventListener('click',event=>stepCard(event,-1,'#fc-prev'));
+    mount.querySelector('#fc-next')?.addEventListener('click',event=>stepCard(event,1,'#fc-next'));
     mount.querySelector('#fc-del')?.addEventListener('click', () => {
       if (!confirm('Удалить карточку?')) return;
       store.deleteFlashcard(activeTopic.id, cards[idx].id);

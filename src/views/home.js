@@ -1,6 +1,10 @@
 import { ogeBlueprint } from '../utils/oge.js';
+import { blockText } from '../utils/noteBlocks.js';
+import { trainersFor } from '../utils/trainerCatalog.js';
+import { trainerWarmups } from '../utils/trainerWarmups.js';
 import { openNoteSearch } from './noteSearch.js';
-import { reviewCards, weakTopics, draftTest, studyDay, planMinutes, focusWeek } from '../utils/practice.js';
+import { cardKeyboardActivation } from './review.js';
+import { lastMaterial, reviewMinutes, reviewCards, weakTopics, draftTest, studyDay, planMinutes, focusWeek, shortMistakeBatch, shortMistakeMinutes, shortMistakeTitle, plannedCardMinutes, plannedCardBatch } from '../utils/practice.js';
 import { store } from '../store/db.js';
 import {
   ICONS,
@@ -41,9 +45,81 @@ function horizonArt() {
   </svg>`;
 }
 
+const homeMaterialLabels = {
+  notes: {name:'Конспект', open:'Открыть конспект', resume:'Вернуться к конспекту', empty:'Конспект ещё пуст.'},
+  cards: {name:'Карточки', open:'Открыть карточки', resume:'Вернуться к карточкам', empty:'В этой теме ещё нет карточек.'},
+  tests: {name:'Тесты', open:'Открыть тесты', resume:'Вернуться к тестам', empty:'В этом модуле ещё нет тестов.'}
+};
+
+function homeHasNotes(subject,topic) {
+  return store.topicNotebooks(subject.id,topic.id).some(({note})=>note.blocks.some(block=>{
+    if (block.mediaId || block.nodes?.length) return true;
+    const value=blockText(block).trim();
+    if (block.type==='h1' && value===topic.title.trim()) return false;
+    return /[^\s|]/u.test(value);
+  }));
+}
+
+function homeFirstLesson(preferred, preferredTests) {
+  const testsByTopic = new Map(), materialsByTopic = new Map();
+  const foundTests = subject => {
+    if (!testsByTopic.has(subject.id)) {
+      const entries=subject===preferred?preferredTests:store.getTestsForTopics(subject.id,new Set(subject.topics.map(t=>t.id)));
+      testsByTopic.set(subject.id,new Set(entries.filter(t=>t.questions?.length).map(t=>t.topicId)));
+    }
+    return testsByTopic.get(subject.id);
+  };
+  const materials=(s,t)=>{
+    if (!materialsByTopic.has(t)) materialsByTopic.set(t,{
+      notes:homeHasNotes(s,t), cards:store.getFlashcards(t.id).some(c=>String(c?.front ?? '').trim() && String(c?.back ?? '').trim()),
+      tests:foundTests(s).has(t.id)
+    });
+    return materialsByTopic.get(t);
+  };
+  const detail = (s,t,tab,recent) => {
+    const tests=foundTests(s);
+    const hasModuleTests=tests.has(t.id) || (!!t.module && s.topics.some(other=>other.module===t.module && tests.has(other.id)));
+    const available=materials(s,t);
+    const hasContent=name=>name==='tests'?hasModuleTests:available[name];
+    const readyTab=hasContent(tab)?tab:Object.keys(homeMaterialLabels).find(hasContent);
+    return {subject:s,topic:t,tab,recent,hasContent:hasContent(tab),hasModuleTests,readyTab};
+  };
+  // Respect an intentional visit to a tab on a real lesson, even if that tab
+  // is empty. A deleted topic or a wholly blank lesson is not a resume target.
+  const recent = lastMaterial.get(store.state);
+  const recentSubject = recent && store.getSubject(recent.subjectId);
+  const recentTopic = recentSubject && store.getActiveTopic(recentSubject.id);
+  if (recentTopic && recentTopic.id===recent.topicId && Object.hasOwn(homeMaterialLabels,recent.tab)) {
+    const result=detail(recentSubject,recentTopic,recent.tab,true);
+    if(result.tab==='notes' && recent.noteTopicId===recentTopic.id && recent.noteId &&
+       store.topicNotebooks(recentSubject.id,recentTopic.id).some(n=>n.id===recent.noteId)) result.noteId=recent.noteId;
+    if (result.readyTab) return result;
+  }
+
+  if (!preferred) return null;
+  const active=store.getActiveTopic(preferred.id);
+  const rest=preferred.topics.filter(t=>t!==active);
+  const order=[...(active && !active.completed?[active]:[]), ...rest.filter(t=>!t.completed),
+    ...(active?.completed?[active]:[]), ...rest.filter(t=>t.completed)];
+  for (const topic of order) {
+    const available=materials(preferred,topic);
+    const tab=Object.keys(homeMaterialLabels).find(key=>available[key]);
+    if (tab) return detail(preferred,topic,tab,false);
+  }
+  return null;
+}
+
+function homeStarterTrainer(subject) {
+  return trainersFor(subject).find(({key})=>{
+    const bundled=trainerWarmups[key];
+    return bundled?.length && bundled.every(task=>!task.photo && !task.map);
+  });
+}
+
 export function renderHomeView(container, nav) {
   const subjects=store.getSubjects();
-  const {profile,mistakes}=store.state;
+  const {profile}=store.state;
+  const mistakes=store.getVisibleMistakes();
   const subject=store.getSubject(profile.studySubjectId) || store.getSubject(profile.lastSubjectId) || subjects[0];
   const topic=subject && store.getActiveTopic(subject.id);
   const now=new Date();
@@ -73,34 +149,75 @@ export function renderHomeView(container, nav) {
   const lessons=store.getDaySchedule(weekDay>5?0:weekDay);
   const next=lessons.find(l=>weekDay>5 || parseTimeMinutes(l.end)>=now.getHours()*60+now.getMinutes());
   const tasks=[];
-  if (due.length) tasks.push({title:'Повторить карточки',minutes:Math.min(20,Math.ceil(due.length/2)),
-    run:()=>nav.navigate('review',{cards:true})});
-  if (mistakes.length) tasks.push({title:'Разобрать ошибки',minutes:Math.min(25,mistakes.length*3),
-    run:()=>nav.navigate('review')});
+  let short;
+  for (const candidate of new Set([subject,...subjects].filter(Boolean))) {
+    short=shortMistakeBatch(store,candidate.id);
+    if (short) break;
+  }
+  if (short?.draft && short.draft.id!==pending?.id) {
+    tasks.push({title:short.draft.title || 'Короткая отработка',
+      detail:`${short.subject.name} · Ответов: ${short.answered} из ${short.total}`,
+      minutes:Math.max(shortMistakeMinutes,(short.total-short.answered)*shortMistakeMinutes), actionLabel:'Продолжить',
+      valid:()=>shortMistakeBatch(store,short.subject.id)?.draft?.id===short.draft.id,
+      run:()=>nav.navigate('review',{subjectId:short.subject.id,draft:short.draft.id})});
+  } else if (short && !short.draft) {
+    tasks.push({title:shortMistakeTitle(short.total),detail:short.subject.name+' · короткая отработка',
+      minutes:short.total*shortMistakeMinutes,unitMinutes:shortMistakeMinutes, mistakeBatch:short,
+      valid:step=>{
+        const current=shortMistakeBatch(store,short.subject.id,step.minutes);
+        const wanted=short.rows.slice(0,step.minutes/shortMistakeMinutes);
+        return current?.rows?.length===wanted.length && current.rows.every((row,i)=>row.key===wanted[i].key);
+      },
+      run:step=>nav.navigate('review',{subjectId:short.subject.id,shortDrill:step.minutes})});
+  }
   if (reviews.length) tasks.push({title:'Повторить темы',minutes:Math.min(20,reviews.length*5),
     run:()=>nav.navigate('review')});
-  if (weak) tasks.push({title:weak.topic.title,minutes:20,run:()=>{
+  if (weak) tasks.push({title:weak.topic.title,minutes:20,
+    valid:()=>store.getSubject(weak.subject.id)?.topics.some(t=>t.id===weak.topic.id),run:()=>{
     store.setActiveTopic(weak.subject.id,weak.topic.id,true);
     nav.openSubject(weak.subject.id,'tests');
   }});
-  if (questions && !tasks.length) tasks.push({title:'Блиц · '+subject.name,minutes:questions*2,run:warmup[0].run});
   const focus=mins=>subject?nav.startFocusTimer(mins,subject.id):openAddSubjectModal();
-  const continueStudy=()=>subject?nav.openSubject(subject.id,topic?'notes':'plan'):openAddSubjectModal();
+  const openSubjectPlan=s=>s?nav.openSubject(s.id,'plan'):openAddSubjectModal();
   const resume=d=>nav.navigate('review',{draft:d.id});
   const plan=()=>{
     const steps=tasks.slice();
-    if (pending) steps.unshift({title:pending.title,minutes:Math.max(3,Math.min(35,(pending.total-pending.answered)*2)),run:()=>resume(pending)});
-    if (topic) {
-      steps.push({title:topic.title,minutes:30,run:continueStudy});
-      if (store.getTestsForModule(subject.id,topic.id).length) {
-        steps.push({title:'Тесты модуля · '+subject.name,minutes:20,run:()=>nav.openSubject(subject.id,'tests')});
+    const mode=store.mode, oge=store.isOge, workspace=store.workspace, state=store.state;
+    const planDue=reviewCards(store).filter(row=>row.due);
+    if (planDue.length) {
+      steps.unshift({title:'Повторить карточки',minutes:plannedCardMinutes(planDue.length), cardPlan:true,
+        detail:'Оценки сохраняются, очередь составляется заново',
+        run:(step,keyboard)=>nav.navigate('review',{plannedCards:{workspace,state,mode,oge,batch:step.cardBatch,keyboard}})});
+    } else if (questions && !steps.length) {
+      steps.push({title:'Блиц · '+subject.name,minutes:questions*2,
+        valid:()=>!!store.getSubject(subject.id),run:warmup[0].run});
+    }
+    if (pending) steps.unshift({title:draftJourney.title,detail:draftJourney.detail,actionLabel:'Продолжить',
+      minutes:Math.max(3,Math.min(35,(pending.total-pending.answered)*2)),
+      valid:()=>store.state.testDrafts?.some(d=>d.id===pending.id && draftTest(store,d)),run:draftJourney.run});
+    const {lesson, subject:studySubject, journey:next, openLessonTab}=resolveStudy();
+    if (lesson) {
+      const tab=lesson.readyTab;
+      const testsAlreadyListed=weak?.subject.id===studySubject.id && weak.topic.id===lesson.topic.id;
+      const topicStillExists=()=>store.getSubject(studySubject.id)?.topics.some(t=>t.id===lesson.topic.id);
+      if (tab!=='tests' || !testsAlreadyListed) {
+        steps.push({title:lesson.topic.title,detail:studySubject.name+' · '+homeMaterialLabels[tab].name,minutes:30,
+          valid:topicStillExists,run:tab===lesson.tab?next.run:()=>openLessonTab(tab)});
       }
-    } else steps.push({title:subject?'Составить план · '+subject.name:'Добавить предмет',minutes:10,run:continueStudy});
+      if (tab!=='tests' && lesson.hasModuleTests && !testsAlreadyListed) {
+        steps.push({title:'Тесты модуля',detail:studySubject.name,minutes:20,valid:topicStillExists,run:()=>openLessonTab('tests')});
+      }
+    } else {
+      const warmup=next.kind==='warmup';
+      steps.push({title:warmup?next.title:next.action,
+        detail:warmup?studySubject.name+' · Офлайн-разминка':studySubject?.name,minutes:warmup?5:10,
+        valid:()=>!studySubject || !!store.getSubject(studySubject.id),run:next.run});
+    }
     const week=focusWeek(store.state.focusSessions || []);
     openModal((sheet,close)=>{
       sheet.innerHTML=`<div class="flow-row"><h3>План на сегодня</h3>
         <button class="btn btn-soft btn-sm" data-cancel>Закрыть</button></div>
-        <p class="study-muted">Выберите свободное время. План учитывает начатый тест, повторения и результаты по темам.</p>
+        <p class="study-muted">Выберите свободное время. Сначала незавершённый тест и повторение, затем занятие. Минуты ориентировочные, таймер не запускается.</p>
         <div class="study-actions">${[15,30,60,90].map(minutes=>`<button class="btn btn-sm" data-length="${minutes}">${minutes} мин</button>`).join('')}</div>
         <div class="flow-list session-plan"></div>
         <h4>Фокус за неделю · ${week.reduce((sum,d)=>sum+d.minutes,0)} мин</h4>
@@ -108,24 +225,82 @@ export function renderHomeView(container, nav) {
           <b>${minutes}</b><span style="height:${Math.max(3,Math.round(52*minutes/Math.max(1,...week.map(d=>d.minutes))))}px"></span>
           ${date.toLocaleDateString('ru-RU',{weekday:'short'})}</div>`).join('')}</div>`;
       const draw=budget=>{
-        const agenda=planMinutes(steps,budget);
+        const agenda=planMinutes(steps,budget).map(step=>step.cardPlan
+          ? {...step,cardBatch:plannedCardBatch(planDue,step.minutes)} : step);
         sheet.querySelectorAll('[data-length]').forEach(btn=>{
           const active=+btn.dataset.length===budget;
           btn.setAttribute('aria-pressed',String(active));
           btn.className='btn btn-sm '+(active?'btn-primary':'btn-soft');
           btn.onclick=()=>draw(+btn.dataset.length);
         });
-        sheet.querySelector('.session-plan').innerHTML=agenda.map(({title,minutes},i)=>
-          `<button class="flow-row flow-link" data-action="${i}"><span class="flow-title">${escapeHtml(title)}</span>
-          <b>${minutes} мин</b>${ICONS.chevronRight}</button>`).join('');
-        sheet.querySelectorAll('[data-action]').forEach(btn=>btn.onclick=()=>{close();agenda[btn.dataset.action].run();});
+        sheet.querySelector('.session-plan').innerHTML=agenda.map(({title,minutes,detail,actionLabel,mistakeBatch,cardBatch},i)=>
+          `<button class="flow-row flow-link" data-action="${i}"${mistakeBatch?' data-plan-short':''}${cardBatch?' data-plan-cards':''}><span class="flow-title">${escapeHtml(
+            mistakeBatch?shortMistakeTitle(minutes/shortMistakeMinutes):cardBatch?title+' · '+cardBatch.length:title)}${detail?`<small>${escapeHtml(detail)}</small>`:''}</span>
+          <b>${actionLabel || minutes+' мин'}</b>${ICONS.chevronRight}</button>`).join('');
+        sheet.querySelectorAll('[data-action]').forEach(btn=>btn.onclick=event=>{
+          const step=agenda[btn.dataset.action];
+          const keyboard=step.cardPlan && cardKeyboardActivation(event);
+          const onHome=container.isConnected || !!document.getElementById('view-root')?.querySelector('.dashboard');
+          if (step.cardPlan && !btn.isConnected) return;
+          close();
+          if (!onHome || store.mode!==mode || store.isOge!==oge ||
+              ((step.mistakeBatch || step.cardPlan) && store.workspace!==workspace) ||
+              (step.cardPlan && store.state!==state) || (step.valid && !step.valid(step))) {
+            showToast('План обновился. Откройте его заново.');
+            return;
+          }
+          step.run(step,keyboard);
+        });
       };
       sheet.querySelector('[data-cancel]').onclick=close;
       draw([90,60,30,15].find(n=>n<=goal-today) || 15);
     });
   };
-  const mainSubj=pending?store.getSubject(pending.subjectId):subject;
-  const kicker=pending?(pending.mode==='exam'?'Экзамен':'Тренировка'):topic?'Текущая тема':'План подготовки';
+  const duration=reviewMinutes(due.length,mistakes.length,reviews.length);
+  const draftJourney=pending?{
+    kind:'draft', label:pending.mode==='exam'?'Экзамен':'Тренировка', title:pending.title || 'Незавершённый тест',
+    detail:'Ответов · '+pending.answered+' из '+pending.total, action:'Продолжить тест',
+    run:()=>resume(pending)
+  }:null;
+  let study;
+  function resolveStudy() {
+    if (study) return study;
+    const lesson=homeFirstLesson(subject,tests);
+    const starter=!lesson && subject ? homeStarterTrainer(subject) : null;
+    const studySubject=lesson?.subject || subject;
+    const openPlan=()=>openSubjectPlan(studySubject);
+    const openLessonTab=tab=>{
+      const {subject:s,topic:t}=lesson;
+      if (store.getActiveTopic(s.id)?.id!==t.id) store.setActiveTopic(s.id,t.id,true);
+      if(tab==='notes' && lesson.noteId) nav.openSubject(s.id,tab,{noteId:lesson.noteId,noteTopicId:t.id});
+      else nav.openSubject(s.id,tab);
+    };
+    const material=lesson && homeMaterialLabels[lesson.tab];
+    const journey=lesson?{
+      kind:'material', label:material.name, title:lesson.topic.title,
+      detail:lesson.hasContent?[lesson.topic.module, (lesson.subject.topics.indexOf(lesson.topic)+1)+' / '+lesson.subject.topics.length].filter(Boolean).join(' · ')
+        :material.empty,
+      action:lesson.recent?(lesson.hasContent?'Продолжить занятие':material.resume):material.open,
+      run:()=>openLessonTab(lesson.tab)
+    }:starter?{
+      kind:'warmup', label:'Разминка · Офлайн', title:starter.title,
+      detail:'2 задания · не нужны интернет и ИИ',
+      action:'Начать разминку',
+      run:()=>nav.navigate('trainers',{subjectId:studySubject.id,homeWarmup:starter.key})
+    }:{
+      kind:subject?'plan':'subject', label:'План подготовки',
+      title:subject?'Составьте план по предмету':'Добавьте первый предмет',
+      detail:topic?'Добавьте к теме конспект, карточки или тест, чтобы начать занятие.'
+        :subject?'Готовой разминки пока нет. Добавьте первую тему вручную.':'Выберите предмет для подготовки.',
+      action:topic?'Открыть план':subject?'Составить план':'Добавить предмет', run:openPlan
+    };
+    return study={lesson,subject:studySubject,journey,openLessonTab,openPlan};
+  }
+  const preview=pending?null:resolveStudy();
+  const mainSubj=pending?store.getSubject(pending.subjectId):preview.subject;
+  const journey=draftJourney || preview.journey;
+  const secondary=preview?.lesson?.hasModuleTests && preview.lesson.tab!=='tests'?'tests':
+    (preview?.lesson || preview?.journey.kind==='warmup')?'plan':null;
   container.innerHTML=`<div class="page-container dashboard">
     <header class="flow-row dash-heading">
       <div><div class="eyebrow-date">${escapeHtml(formatRussianDate(now))} · ${store.examLabel}</div>
@@ -138,14 +313,15 @@ export function renderHomeView(container, nav) {
         <button class="icon-btn" data-nav="settings" aria-label="Настройки">${ICONS.sliders}</button>
       </div>
     </header>
-    <section class="study-hero">
+    <section class="study-hero" data-home-step="${journey.kind}">
       ${horizonArt()}
       <div class="hero-copy">
-        <div class="hero-label">${escapeHtml(mainSubj?.name || 'Фокус')} · ${kicker}</div>
-        <h2>${escapeHtml(pending?.title || topic?.title || (subject?'Составьте план по предмету':'Добавьте первый предмет'))}</h2>
-        ${pending?`<p>Ответов · ${pending.answered} из ${pending.total}</p>`:topic?`<p>${escapeHtml(topic.module)} · ${subject.topics.indexOf(topic)+1} / ${subject.topics.length}</p>`:''}
-        <div class="study-actions"><button class="btn" id="continue">${pending?'Продолжить тест':topic?'Открыть конспект':subject?'Составить план':'Добавить предмет'}${ICONS.chevronRight}</button>
-        ${topic && !pending?'<button class="hero-tests" id="hero-tests">Тесты</button>':''}</div>
+        <div class="hero-label">${escapeHtml(mainSubj?.name || 'Фокус')} · ${journey.label}</div>
+        <h2>${escapeHtml(journey.title)}</h2>
+        <p class="hero-step-detail">${escapeHtml(journey.detail)}</p>
+        <div class="study-actions"><button class="btn" id="continue" type="button">${journey.action}${ICONS.chevronRight}</button>
+        ${secondary==='tests'?'<button class="hero-tests" id="hero-tests" type="button">Тесты</button>':
+          secondary==='plan'?'<button class="hero-tests" id="hero-plan" type="button">План предмета</button>':''}</div>
       </div>
     </section>
     ${drafts.length>1?`<details class="other-drafts card"><summary>Ещё незавершённых попыток · ${drafts.length-1}</summary>
@@ -153,7 +329,7 @@ export function renderHomeView(container, nav) {
     <div class="card flow-list home-review">
       <button class="flow-link flow-row" data-nav="review">
         <span class="tile-icon">${ICONS.refresh}</span>
-        <span class="flow-title">Повторение<small class="tabular"><span>Карточки · ${due.length}</span>
+        <span class="flow-title">Повторение${duration?` · ≈ ${duration} мин`:''}<small class="tabular"><span>Карточки · ${due.length}</span>
           <span>Темы · ${reviews.length}</span><span>Ошибки · ${mistakes.length}</span></small></span>
         ${ICONS.chevronRight}
       </button>
@@ -208,10 +384,11 @@ export function renderHomeView(container, nav) {
   </div>`;
   const get=sel=>container.querySelector(sel);
   get('#day-plan').onclick=plan;
-  get('#continue').onclick=pending?()=>resume(pending):continueStudy;
-  get('#hero-tests')?.addEventListener('click',()=>nav.openSubject(subject.id,'tests'));
+  get('#continue').onclick=journey.run;
+  get('#hero-tests')?.addEventListener('click',()=>preview.openLessonTab('tests'));
+  get('#hero-plan')?.addEventListener('click',()=>preview.openPlan());
   get('#today-subject')?.addEventListener('change',e=>store.selectStudySubject(e.target.value));
-  get('#start-plan')?.addEventListener('click',continueStudy);
+  get('#start-plan')?.addEventListener('click',()=>openSubjectPlan(subject));
   get('#find-notes').onclick=()=>openNoteSearch(nav);
   get('#btn-add-subject').onclick=openAddSubjectModal;
   container.querySelectorAll('[data-draft]').forEach(btn=>btn.onclick=()=>resume(drafts[btn.dataset.draft]));
@@ -314,13 +491,12 @@ export function openAddSubjectModal() {
           showToast('Введите название предмета');
           return;
         }
-        store.addSubject({
-          name,
-          color: chosenColor,
-          icon: chosenIcon,
-          targetScore,
-          maxPrimary
-        });
+        try {
+          store.addSubject({name, color:chosenColor, icon:chosenIcon, targetScore, maxPrimary});
+        } catch (error) {
+          showToast(error.message);
+          return;
+        }
         close();
         showToast(`Предмет «${name}» добавлен`);
       };

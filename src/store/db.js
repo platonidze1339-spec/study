@@ -1,5 +1,5 @@
 import { ogeSubject, ogeGrade } from '../utils/oge.js';
-import { dropDrafts, studyDay } from '../utils/practice.js';
+import { draftHasHiddenSubject, dropDrafts, practiceQuestionSources, studyDay } from '../utils/practice.js';
 import { DEMO_DATA, PERSONAL_EMPTY_DATA } from './seed.js';
 import { cleanNoteHtml, normalizeStudyGrid } from '../utils/noteBlocks.js';
 import { normalizeChronology } from '../utils/chronology.js';
@@ -9,6 +9,7 @@ import {
   computeNextReviewIso,
   convertPrimaryToSecondary,
   getMaxPrimaryForSubject,
+  historyMockScoring,
   isTopicDueForReview,
   REVIEW_INTERVAL_DAYS
 } from '../utils/egeScale.js';
@@ -17,6 +18,64 @@ import { CODE_TESTS } from '../../content/tests/manifest.js';
 const STRIP_PREFERENCE = 'focus.showSyncStrip';
 const NOTE_TOOLS_PREFERENCE = 'focus.sideNoteTools';
 const LEGACY_LS_KEY = 'focus_ios_study_pwa_v1';
+const subjectNameKey = name => String(name || '').normalize('NFC').trim().replace(/\s+/g,' ').toLocaleLowerCase('ru');
+
+// Extra notebooks are ordinary entries in the existing note map. Older versions
+// preserve unrecognised keys through IDB, backup and three-way sync.
+const notebookPrefix=(sid,tid)=>'@focus-note:v1:'+encodeURIComponent(JSON.stringify([sid,tid]))+':';
+const notebookSuffix=/^[0-9a-z]{10}-[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/;
+const notebookIndices=new WeakMap();
+function notebookUid() {
+  if(typeof crypto.randomUUID==='function') return crypto.randomUUID();
+  // randomUUID is secure-context-only; the existing LAN HTTP launcher still
+  // has getRandomValues. These UUIDs identify data, not accounts or sessions.
+  const bytes=crypto.getRandomValues(new Uint8Array(16));
+  bytes[6]=(bytes[6]&15)|64;bytes[8]=(bytes[8]&63)|128;
+  const hex=Array.from(bytes,b=>b.toString(16).padStart(2,'0')).join('');
+  return [hex.slice(0,8),hex.slice(8,12),hex.slice(12,16),hex.slice(16,20),hex.slice(20)].join('-');
+}
+function extraNotebookIndex(map) {
+  let index=notebookIndices.get(map);
+  if(index) return index;
+  index=new Map();
+  for(const key of Object.keys(map)) {
+    if(!key.startsWith('@focus-note:v1:') || !notebookSuffix.test(key.slice(-47))) continue;
+    const prefix=key.slice(0,-47);
+    if(!index.has(prefix)) index.set(prefix,[]);
+    index.get(prefix).push(key);
+  }
+  for(const keys of index.values()) keys.sort();
+  notebookIndices.set(map,index);
+  return index;
+}
+
+const planDeletionRecords = new WeakMap();
+const bumpPlanDeletion = store => (store.planDeletionGeneration=(store.planDeletionGeneration || 0)+1);
+const planShape = topics => topics.map(t=>[t.id,t.parentId,t.module,t.title]);
+const planDraftAffected = (draft, ids) => ids.has(draft.topicId) ||
+  draft.session?.questions?.some(q=>ids.has(q._originTopicId));
+
+function mergePlanDrafts(before, removed, current) {
+  // Keep the entire current list in its current order and use surviving draft
+  // identities only as insertion anchors for the removed older snapshots.
+  const key=d=>d.id ?? d;
+  const keys=new Set(current.map(key));
+  const insertions=new Map();
+  let pending=[];
+  for(const d of before) {
+    if(removed.has(d)) pending.push(d);
+    else if(pending.length && keys.has(key(d))) {
+      const k=key(d);
+      insertions.set(k,[...(insertions.get(k)||[]),...pending]);
+      pending=[];
+    }
+  }
+  return current.flatMap(d=>{
+    const k=key(d), previous=insertions.get(k)||[];
+    insertions.delete(k);
+    return [...previous,d];
+  }).concat(pending);
+}
 
 class StudyStore {
   constructor() {
@@ -30,6 +89,7 @@ class StudyStore {
     this.showSyncStrip = false;
     this.sideNoteTools = false;
     this.saveDebounceTimer = null;
+    this.pendingWorkspaceWrite = null;
     this.lastSavedAt = null;
     this.idbFallbackActive = false;
   }
@@ -52,6 +112,7 @@ class StudyStore {
     if (this.busy || oge === this.isOge) return;
     if (oge && !this.workspace.oge) this.workspace.oge = this.createOgeWorkspace(this.getSubjects());
     this.workspace.activeExam = oge ? 'oge' : 'ege';
+    bumpPlanDeletion(this);
     this.save(false,true);
   }
 
@@ -267,17 +328,34 @@ class StudyStore {
   async commitToIndexedDb(attempt = 0) {
     clearTimeout(this.saveDebounceTimer);
     this.saveDebounceTimer = null;
-    const mode = this.mode;
-    const change = this.change;
+    const {mode, change, workspace} = this;
+    if (this.idbFallbackActive) return this.writeWorkspaceRevision(mode, change, workspace, attempt);
+    const revision = idb.versions.get(mode);
+    const pending = this.pendingWorkspaceWrite;
+    if (pending?.mode === mode && pending.change === change &&
+        pending.workspace === workspace && pending.revision === revision) return pending.promise;
+
+    // Lifecycle flushes and snapshot/mode actions can ask for the same edit at once.
+    const promise = this.writeWorkspaceRevision(mode, change, workspace, attempt);
+    const write = this.pendingWorkspaceWrite = {mode, change, workspace, revision, promise};
+    try {
+      return await promise;
+    } finally {
+      if (this.pendingWorkspaceWrite === write) this.pendingWorkspaceWrite = null;
+    }
+  }
+
+  async writeWorkspaceRevision(mode, change, workspace, attempt) {
+    const current = () => this.change === change && this.mode === mode && this.workspace === workspace;
     try {
       if (this.idbFallbackActive) {
-        localStorage.setItem(`${LEGACY_LS_KEY}_${mode}`, JSON.stringify(this.workspace));
+        localStorage.setItem(`${LEGACY_LS_KEY}_${mode}`, JSON.stringify(workspace));
       } else {
-        await idb.saveWorkspace(mode, this.workspace);
+        await idb.saveWorkspace(mode, workspace);
         this.channel?.postMessage(mode);
       }
     } catch (error) {
-      if (this.change !== change || mode !== this.mode) return false;
+      if (!current()) return false;
       this.dirty = true;
       this.report('Не сохранено. ' + error.message, true);
       if (attempt < 2 && error.name !== 'VersionError') {
@@ -285,7 +363,7 @@ class StudyStore {
       }
       return false;
     }
-    if (change !== this.change || mode !== this.mode) return false;
+    if (!current()) return false;
     this.dirty = false;
     this.lastSavedAt = new Date().toISOString();
     this.report(this.idbFallbackActive ? 'Резервное хранилище · только текст' : 'Сохранено на устройстве');
@@ -336,6 +414,14 @@ class StudyStore {
 
   addSubject({ name, shortName, color, icon = 'book', targetScore = 90, maxPrimary = 50 }) {
     const id = uid('subj');
+    const requestedName = name.trim();
+    if (!requestedName) throw Error('Введите название предмета.');
+    const oge = this.isOge ? ogeSubject({id,name:requestedName,shortName,color,softBg:color+'1C',icon,targetScore}) : null;
+    const key = subjectNameKey(oge?.name || requestedName);
+    if (this.getSubjects().some(s=>subjectNameKey(s.name)===key))
+      throw Error('Предмет с таким названием уже есть.');
+    if (this.state.hiddenSubjects?.some(s=>subjectNameKey(s.name)===key))
+      throw Error('Предмет с таким названием скрыт. Верните его в «Настройки → Скрытые предметы».');
     const initialTopics =
       this.mode === 'personal'
         ? []
@@ -348,8 +434,8 @@ class StudyStore {
             }
           ];
 
-    if (this.isOge) {
-      this.state.subjects.push(ogeSubject({id,name:name.trim(),shortName,color,softBg:color+'1C',icon,targetScore}));
+    if (oge) {
+      this.state.subjects.push(oge);
       this.save(false,true);
       return id;
     }
@@ -367,6 +453,30 @@ class StudyStore {
     });
     this.save(false, true);
     return id;
+  }
+
+  hideSubject(subjectId) {
+    const subjects = this.getSubjects();
+    const subject = subjects.find(s=>s.id===subjectId);
+    if (!subject || subjects.length <= 1) return null;
+    this.state.hiddenSubjects = [...(this.state.hiddenSubjects || []).filter(s=>s.id!==subjectId),subject];
+    this.state.subjects = subjects.filter(s=>s.id!==subjectId);
+    if (this.state.profile.studySubjectId === subjectId) this.state.profile.studySubjectId = null;
+    if (this.state.profile.lastSubjectId === subjectId) this.state.profile.lastSubjectId = this.state.subjects[0].id;
+    this.save(false, true);
+    return subject;
+  }
+
+  restoreHiddenSubject(subjectId) {
+    const hidden = this.state.hiddenSubjects || [];
+    const subject = hidden.find(s=>s.id===subjectId);
+    if (!subject || this.getSubject(subjectId)) return null;
+    this.state.subjects = [...this.getSubjects(),subject];
+    const remaining = hidden.filter(s=>s.id!==subjectId);
+    if (remaining.length) this.state.hiddenSubjects = remaining;
+    else delete this.state.hiddenSubjects;
+    this.save(false, true);
+    return subject;
   }
 
   deleteSubject(subjectId) {
@@ -441,7 +551,6 @@ class StudyStore {
         }
       }
     });
-    subj.topics[targetIndex].completed = false;
     subj.activeTopicId = topicId;
     this.state.profile.lastSubjectId = subjectId;
     this.save(false, true);
@@ -519,18 +628,9 @@ class StudyStore {
       const closedTopics = (subj.topics || []).filter((t) => t.completed);
       for (const top of closedTopics) {
         const tests = this.getTestsForTopic(subj.id, top.id);
-        for (const tst of tests) {
-          for (const q of tst.questions || []) {
-            pool.push({
-              ...structuredClone(q),
-              id: `blitz_${tst.id}_${q.id}`,
-              _originTestId: tst.id,
-              _originQuestionId: q.id,
-              _originSubjectId: subj.id,
-              _originTopicId: top.id,
-              _originTopicTitle: top.title,
-              _originSubjectName: subj.shortName || subj.name
-            });
+        for (const test of tests) {
+          for (let index=0; index<(test.questions?.length || 0); index++) {
+            pool.push({subject:subj,topic:top,test,index});
           }
         }
       }
@@ -544,7 +644,16 @@ class StudyStore {
       [pool[i], pool[j]] = [pool[j], pool[i]];
     }
 
-    const picked = pool.slice(0, limit);
+    const prepared=new Map();
+    const picked=pool.slice(0,limit).map(({subject,topic,test,index},position)=>{
+      if (!prepared.has(test)) prepared.set(test,practiceQuestionSources(test.questions,test));
+      const q=prepared.get(test)[index];
+      return {...q,id:'blitz_q_'+(position+1),
+        _originTestId:test.id,_originQuestionId:q.id,
+        _originSubjectId:subject.id,_originTopicId:topic.id,
+        _originTopicTitle:topic.title,_originSubjectName:subject.shortName || subject.name};
+    });
+    if (!picked.length) return null;
     const subjObj = subjectId ? this.getSubject(subjectId) : null;
 
     return {
@@ -617,31 +726,141 @@ class StudyStore {
     return added;
   }
 
-  deleteTopic(subjectId, topicId) {
-    return this.deletePlanTopics(subjectId, new Set([topicId]));
+  deleteTopic(subjectId, topicId, scope) {
+    return this.deletePlanTopics(subjectId, new Set([topicId]), scope, 'topic', topicId);
   }
 
-  deleteModule(subjectId, module) {
+  deleteModule(subjectId, module, scope) {
     const topics = this.getSubject(subjectId)?.topics || [];
-    return this.deletePlanTopics(subjectId, new Set(topics.filter(t => t.module === module).map(t => t.id)));
+    return this.deletePlanTopics(subjectId, new Set(topics.filter(t => t.module === module).map(t => t.id)),
+      scope, 'module', module);
   }
 
-  deletePlanTopics(subjectId, ids) {
-    const subj = this.getSubject(subjectId);
-    if (!subj || !subj.topics.some(t => ids.has(t.id))) return;
-    dropDrafts(this.state, d=>ids.has(d.topicId) || d.session?.questions?.some(q=>ids.has(q._originTopicId)));
-    subj.topics = subj.topics.filter(t => !ids.has(t.id));
-    // Keep any child material accessible as independent topics.
-    for (const t of subj.topics) if (ids.has(t.parentId)) delete t.parentId;
-    if (ids.has(subj.activeTopicId)) {
-      subj.activeTopicId = subj.topics.find((t) => !t.completed)?.id || subj.topics[0]?.id || null;
+  deletePlanTopics(subjectId, ids, scope, kind, targetId) {
+    const subject = this.getSubject(subjectId);
+    if (this.busy || !subject) return scope ? false : undefined;
+    const before = subject.topics.slice();
+    const removed = before.filter(t=>ids.has(t.id));
+    if (!removed.length) return scope ? false : undefined;
+    const cut = new Set(removed.map(t=>t.id));
+    const survivors = before.filter(t=>!cut.has(t.id));
+    const oldParents = new Map(survivors.filter(t=>cut.has(t.parentId)).map(t=>[t.id,t.parentId]));
+    const activeBefore = subject.activeTopicId;
+    const draftsBefore = this.state.testDrafts?.slice() || [];
+    const draftsRemoved = new Set(draftsBefore.filter(d=>planDraftAffected(d,cut)));
+    if (draftsRemoved.size) this.state.testDrafts = draftsBefore.filter(d=>!draftsRemoved.has(d));
+    subject.topics = survivors;
+    // Keep any child material accessible as independent topics until Undo.
+    for(const t of survivors) if(oldParents.has(t.id)) delete t.parentId;
+    if (cut.has(subject.activeTopicId)) {
+      subject.activeTopicId = survivors.find(t=>!t.completed)?.id || survivors[0]?.id || null;
     }
-    this.save(false, true);
+
+    // Only the latest successful deletion in the currently rendered Plan is
+    // reversible. The scope object belongs to route options, not the workspace.
+    const generation = bumpPlanDeletion(this);
+    if (scope) {
+      planDeletionRecords.set(scope,{
+        store:this, generation, subject, workspace:this.workspace, state:this.state, mode:this.mode,
+        before, cut, oldParents, afterShape:JSON.stringify(planShape(survivors)),
+        activeBefore, activeAfter:subject.activeTopicId,
+        draftsBefore, draftsRemoved,
+        descriptor:Object.freeze({kind,targetId,count:removed.length,label:
+          kind==='module' ? (targetId || 'Основной план') : removed[0].title})
+      });
+    }
+    this.save(false,true);
+    return scope ? true : undefined;
+  }
+
+  #currentPlanDeletion(subjectId, scope) {
+    const entry=planDeletionRecords.get(scope);
+    if (entry?.store!==this || entry.generation!==this.planDeletionGeneration ||
+        entry.mode!==this.mode || entry.workspace!==this.workspace || entry.state!==this.state ||
+        entry.subject!==this.getSubject(subjectId)) return null;
+    return entry;
+  }
+
+  getPlanDeletionUndo(subjectId, scope) {
+    return this.#currentPlanDeletion(subjectId,scope)?.descriptor || null;
+  }
+
+  async undoPlanDeletion(subjectId, scope, stillHere=()=>true, expected=this.getPlanDeletionUndo(subjectId,scope)) {
+    const entry=this.#currentPlanDeletion(subjectId,scope);
+    // Actions rendered for an older deletion may never spend a newer token.
+    if (!entry || entry.descriptor!==expected) return 'stale';
+    const valid=()=>entry && this.#currentPlanDeletion(subjectId,scope)===entry && stillHere();
+    const available=()=>{
+      if (!valid() || JSON.stringify(planShape(entry.subject.topics))!==entry.afterShape) return false;
+      const removedIds=new Set([...entry.draftsRemoved].map(d=>d.id).filter(k=>k!=null));
+      return !(this.state.testDrafts || []).some(d=>removedIds.has(d.id) || planDraftAffected(d,entry.cut));
+    };
+    const stale=()=>{
+      if (planDeletionRecords.get(scope)===entry) planDeletionRecords.delete(scope);
+      return 'stale';
+    };
+    if (!available()) return stale();
+    if (this.busy || entry.restoring) return 'busy';
+    entry.restoring=true;
+    try {
+      const pending=this.pendingWorkspaceWrite;
+      if (pending?.mode===this.mode) await pending.promise.catch(()=>false);
+      if (!available()) return stale();
+      if (this.busy) return 'busy';
+      if (this.saveFailed || (!this.idbFallbackActive && !await idb.current(this.mode).catch(()=>false))) return 'storage';
+      if (!available()) return stale();
+      if (this.busy) return 'busy';
+      if (this.saveFailed) return 'storage';
+
+      const byId=new Map(entry.subject.topics.map(t=>[t.id,t]));
+      entry.subject.topics=entry.before.map(old=>{
+        if (entry.cut.has(old.id)) return old;
+        const now=byId.get(old.id);
+        if (entry.oldParents.has(now.id)) now.parentId=entry.oldParents.get(now.id);
+        return now;
+      });
+      // Only restore the automatic replacement selection, not a newer choice.
+      if (entry.subject.activeTopicId===entry.activeAfter) entry.subject.activeTopicId=entry.activeBefore;
+      if (entry.draftsRemoved.size) this.state.testDrafts=mergePlanDrafts(
+        entry.draftsBefore,entry.draftsRemoved,this.state.testDrafts || []);
+      planDeletionRecords.delete(scope);
+      this.save(false,true);
+      return 'restored';
+    } finally { entry.restoring=false; }
   }
 
   // --- Topic-Scoped Notes + AI Import + Media ---
   getTopicNote(topicId) {
-    return this.state.notesByTopic[topicId] || null;
+    const map=this.state.notesByTopic;
+    return Object.hasOwn(map,topicId) ? map[topicId] : null;
+  }
+
+  topicNotebooks(subjectId, topicId) {
+    const subject=this.getSubject(subjectId), map=this.state.notesByTopic;
+    if(!subject?.topics.some(t=>t.id===topicId) || !map) return [];
+    const primary=this.getTopicNote(topicId);
+    const rows=Array.isArray(primary?.blocks)?[{id:topicId,note:primary}]:[];
+    const keys=extraNotebookIndex(map).get(notebookPrefix(subjectId,topicId)) || [];
+    if (!keys.length) return rows;
+    const subjects=[...this.getSubjects(),...(this.state.hiddenSubjects || [])];
+    for(const id of keys) {
+      // A hand-imported legacy topic can have an arbitrary ID. It wins any collision.
+      if(Array.isArray(map[id]?.blocks) && !subjects.some(s=>s.topics?.some(t=>t.id===id)))
+        rows.push({id,note:map[id]});
+    }
+    return rows;
+  }
+
+  addTopicNotebook(subjectId, topicId) {
+    const rows=this.topicNotebooks(subjectId,topicId);
+    if(this.busy || !rows.length) return null;
+    const map=this.state.notesByTopic, subjects=[...this.getSubjects(),...(this.state.hiddenSubjects || [])];
+    const prefix=notebookPrefix(subjectId,topicId)+Date.now().toString(36).padStart(10,'0')+'-';
+    let id;
+    do {id=prefix+notebookUid();} while(Object.hasOwn(map,id) || subjects.some(s=>s.topics?.some(t=>t.id===id)));
+    notebookIndices.delete(map);
+    this.ensureTopicNote(id,'Конспект '+(rows.length+1));
+    return id;
   }
 
   ensureTopicNote(topicId, defaultTitle = '') {
@@ -739,6 +958,7 @@ class StudyStore {
 
   clearTopicNote(topicId) {
     delete this.state.notesByTopic[topicId];
+    notebookIndices.delete(this.state.notesByTopic);
     this.save(false, true);
   }
 
@@ -789,6 +1009,32 @@ class StudyStore {
   // --- Topic-Scoped Tests & FIPI Mock / Number Drill Tests ---
   isFipiTest(t) {
     return Boolean(t?.fipiKind) || t?.topicId === '__fipi__';
+  }
+
+  // Plan badges need counts and availability, not a random session or copied questions.
+  getTopicPlanTestSummary(subjectId) {
+    const topics = this.getSubject(subjectId)?.topics || [];
+    const counts = new Map();
+    if (!topics.length) return {counts,canBlitz:false};
+    const topicsById = new Set(topics.map(topic=>topic.id));
+    const completed = new Set(topics.filter(topic=>topic.completed).map(topic=>topic.id));
+    const idsByTopic = new Map();
+    let canBlitz = false;
+    const include = test => {
+      const {id,topicId} = test;
+      if (test.subjectId!==subjectId || test.studySetId || !topicsById.has(topicId) || this.isFipiTest(test)) return;
+      let ids = idsByTopic.get(topicId);
+      if (!ids) idsByTopic.set(topicId,ids=new Set());
+      if (ids.has(id)) return;
+      ids.add(id);
+      counts.set(topicId,ids.size);
+      if (completed.has(topicId) && Array.isArray(test.questions) && test.questions.length) canBlitz=true;
+    };
+    // Match getTestsForTopic: custom overrides a built-in with the same ID in this topic.
+    for (const test of this.state.customTests || []) include(test);
+    const exam = this.examLabel;
+    for (const test of CODE_TESTS) if ((test.examLabel || 'ЕГЭ')===exam) include(test);
+    return {counts,canBlitz};
   }
 
   getTestsForTopic(subjectId, topicId) {
@@ -894,12 +1140,24 @@ class StudyStore {
     this.save(false, true);
   }
 
-  clearMistakes(subjectId, silent = false) {
+  getVisibleMistakes(subjectId = null) {
+    const visible = new Set(this.getSubjects().map(s=>s.id));
+    return (this.state.mistakes || []).filter(m=>visible.has(m.subjectId) && (!subjectId || m.subjectId===subjectId));
+  }
+
+  clearMistakes(subjectId, silent = false, visibleOnly = false) {
     const mistakes = this.state.mistakes || [];
-    const remaining = subjectId === null ? [] : mistakes.filter(m => m.subjectId !== subjectId);
+    const displayed = visibleOnly ? new Set(this.getVisibleMistakes(subjectId)) : null;
+    const remaining = displayed ? mistakes.filter(m=>!displayed.has(m)) :
+      subjectId === null ? [] : mistakes.filter(m=>m.subjectId!==subjectId);
     if (remaining.length === mistakes.length) return;
-    dropDrafts(this.state, d=>d.session?.isMistakeDrill && (!subjectId || d.subjectId===subjectId ||
-      d.session.questions.some(q=>q._originSubjectId===subjectId)));
+    const clearedSubjects = displayed && new Set(Array.from(displayed,m=>m.subjectId));
+    dropDrafts(this.state, d=>{
+      if (!d.session?.isMistakeDrill) return false;
+      if (clearedSubjects) return !draftHasHiddenSubject(this,d) && (clearedSubjects.has(d.subjectId) ||
+        d.session.questions.some(q=>clearedSubjects.has(q._originSubjectId)));
+      return !subjectId || d.subjectId===subjectId || d.session.questions.some(q=>q._originSubjectId===subjectId);
+    });
     this.state.mistakes = remaining;
     this.save(silent, true);
   }
@@ -965,6 +1223,31 @@ class StudyStore {
     return this.state.flashcardsByTopic[topicId] || [];
   }
 
+  beginFlashcardTextEdit(subjectId, topicId, card) {
+    const subject=this.getSubject(subjectId);
+    if (!card || !subject?.topics.some(topic=>topic.id===topicId) || !this.getFlashcards(topicId).includes(card)) return null;
+    return Object.freeze({mode:this.mode,workspace:this.workspace,state:this.state,subjectId,topicId,card,
+      cardId:card.id,front:card.front,back:card.back});
+  }
+
+  updateFlashcardText(edit, front, back) {
+    const nextFront=String(front ?? ''), nextBack=String(back ?? '');
+    if (!nextFront.trim() || !nextBack.trim()) return 'blank';
+    if (this.busy) return 'busy';
+    if (!edit || edit.mode!==this.mode || edit.workspace!==this.workspace || edit.state!==this.state) return 'stale';
+    const current=this.beginFlashcardTextEdit(edit.subjectId,edit.topicId,edit.card);
+    if (!current || current.cardId!==edit.cardId || current.front!==edit.front || current.back!==edit.back) return 'stale';
+    // Textareas normalize line endings; preserve an untouched side exactly.
+    const textareaText=value=>String(value ?? '').replace(/\r\n?/g,'\n');
+    const changedFront=textareaText(nextFront)!==textareaText(current.front);
+    const changedBack=textareaText(nextBack)!==textareaText(current.back);
+    if (!changedFront && !changedBack) return 'unchanged';
+    if (changedFront) current.card.front=nextFront;
+    if (changedBack) current.card.back=nextBack;
+    this.save(true,true);
+    return 'saved';
+  }
+
   addFlashcard(topicId, front, back) {
     if (!this.state.flashcardsByTopic[topicId]) {
       this.state.flashcardsByTopic[topicId] = [];
@@ -1013,12 +1296,17 @@ class StudyStore {
     return filtered.sort((a, b) => a.date.localeCompare(b.date));
   }
 
-  addMockExam({ subjectId, date, source, primaryScore, componentScore, notes = '' }, silent = false) {
+  addMockExam({ subjectId, date, source, primaryScore, componentScore, notes = '', historyScoring = null }, silent = false) {
     const subj = this.getSubject(subjectId);
-    const maxPrimary = getMaxPrimaryForSubject(subjectId, subj?.maxPrimary);
+    const history = !this.isOge && historyMockScoring(subj);
+    const effectiveHistoryMax = Number(historyScoring?.maxPrimary);
+    const maxPrimary = history
+      ? (Number.isInteger(effectiveHistoryMax) && effectiveHistoryMax>0 ? effectiveHistoryMax : history.maxPrimary)
+      : getMaxPrimaryForSubject(subjectId, subj?.maxPrimary);
     const clampedPrimary = Math.max(0, Math.min(maxPrimary, Math.round(Number(primaryScore) || 0)));
     const secondaryScore = this.isOge ? ogeGrade(subj,clampedPrimary,componentScore)
-      : convertPrimaryToSecondary(subjectId, clampedPrimary, maxPrimary);
+      : history ? (historyScoring?.legacy===true && maxPrimary===42 ? convertPrimaryToSecondary('history',clampedPrimary,42) : null)
+        : convertPrimaryToSecondary(subjectId, clampedPrimary, maxPrimary);
 
     if (!Array.isArray(this.state.mockExams)) this.state.mockExams = [];
     const entry = {
@@ -1189,7 +1477,7 @@ class StudyStore {
     await this.replaceWorkspace(copy, manual ? 'Перед восстановлением из Supabase' : null, false);
   }
 
-  async replaceWorkspace(copy, reason, publish = true) {
+  async replaceWorkspace(copy, reason, publish = true, requireSnapshot = false) {
     if (this.idbFallbackActive || this.busy) throw new Error('Хранилище занято или недоступно');
     this.busy = true;
     const shell = document.getElementById('app');
@@ -1214,7 +1502,8 @@ class StudyStore {
         }
       }
       if (reason) {
-        await idb.updateSnapshots(mode, reason);
+        const snapshotId = await idb.updateSnapshots(mode, reason);
+        if (requireSnapshot && !snapshotId) throw new Error('Не удалось создать копию текущих данных. Импорт отменён.');
         this.snapshotChanged(mode);
       }
       if (this.dirty) throw new Error('Данные изменились во время восстановления');
@@ -1232,12 +1521,34 @@ class StudyStore {
     }
   }
 
+  async previewFullBackupJson(rawJson) {
+    const mode=this.mode;
+    const {workspace,media,sourceMode,exportedAt}=parseStudyBackupFile(rawJson,mode);
+    const storageReady=!this.idbFallbackActive;
+    const images={inFile:0,onDevice:0,missing:0};
+    for (const id of referencedImages(workspace)) {
+      if (media[id]!=null && media[id]!=='') {
+        // Decode one file image at a time; the final restore still checks conflicts.
+        try { imageBlob(media[id]); }
+        catch { throw new Error('В файле есть повреждённое изображение.'); }
+        images.inFile++;
+      } else if (storageReady && await this.getImage(id)) images.onDevice++;
+      else images.missing++;
+    }
+    const examSummary=(label,data)=>({
+      label,subjects:data.subjects.length,topics:data.subjects.reduce((n,s)=>n+s.topics.length,0),
+      notes:Object.keys(data.notesByTopic || {}).length,
+      flashcards:Object.values(data.flashcardsByTopic || {}).reduce((n,cards)=>n+cards.length,0),
+      tests:data.customTests?.length || 0
+    });
+    const exams=[examSummary('ЕГЭ',workspace)];
+    if (workspace.oge) exams.push(examSummary('ОГЭ',workspace.oge));
+    return {mode,sourceMode,exportedAt,exams,images,storageReady};
+  }
+
   async importFullBackupJson(rawJson) {
-    const parsed = JSON.parse(rawJson);
-    const workspace = parsed?.workspace || parsed;
-    if (parsed?.mode && parsed.mode !== this.mode) throw new Error('Выберите режим, из которого сделана копия');
-    validateStudyData(workspace);
-    await this.replaceWorkspace({workspace, media:parsed.media}, 'Перед импортом JSON');
+    const {workspace,media}=parseStudyBackupFile(rawJson,this.mode);
+    await this.replaceWorkspace({workspace,media},'Перед импортом JSON',true,true);
   }
 
   async resetCurrentWorkspace() {
@@ -1248,6 +1559,40 @@ class StudyStore {
     if (this.workspace.student) workspace.student = structuredClone(this.workspace.student);
     await this.replaceWorkspace({workspace}, 'Перед сбросом режима');
   }
+}
+
+function parseStudyBackupFile(rawJson,targetMode) {
+  let parsed;
+  try { parsed=JSON.parse(rawJson); }
+  catch { throw new Error('Не удалось прочитать JSON. Выберите файл резервной копии «Фокуса».'); }
+  if (!parsed || typeof parsed!=='object' || Array.isArray(parsed)) {
+    throw new Error('Повреждённая или несовместимая копия');
+  }
+  if (parsed.backupFormat && !['focus-study-idb-v1','focus-study-idb-v2'].includes(parsed.backupFormat)) {
+    throw new Error('Этот формат не поддерживается для импорта локального файла.');
+  }
+  const sourceMode=parsed.mode || null;
+  if (sourceMode && sourceMode!==targetMode) {
+    const modeName={demo:'демо-режим',personal:'личный режим'};
+    if (typeof sourceMode==='string' && Object.hasOwn(modeName,sourceMode)) throw new Error('Сначала переключитесь в '+modeName[sourceMode]+': копия создана в нём.');
+    throw new Error('Не удалось определить режим этой копии.');
+  }
+  const workspace=Object.hasOwn(parsed,'workspace')?parsed.workspace:parsed;
+  validateStudyData(workspace);
+  // Reject ordinary corrupt entries before showing a confirm button, without
+  // requiring optional fields from older workspace-only backups.
+  const record=value=>value!==null && typeof value==='object' && !Array.isArray(value);
+  for (const data of [workspace,workspace.oge].filter(Boolean)) {
+    if (!data.subjects.every(s=>typeof s.id==='string' && typeof s.name==='string' &&
+        s.topics.every(t=>record(t) && typeof t.id==='string' && typeof t.title==='string')) ||
+        Object.values(data.notesByTopic || {}).some(note=>!note.blocks.every(record)) ||
+        Object.values(data.flashcardsByTopic || {}).some(cards=>!cards.every(record)) ||
+        data.customTests?.some(test=>!record(test))) throw new Error('Повреждённая или несовместимая копия');
+  }
+  if (parsed.media!=null && !record(parsed.media)) throw new Error('Повреждён список изображений в копии.');
+  const media=Object.assign(Object.create(null),parsed.media);
+  const timestamp=typeof parsed.exportedAt==='string'?Date.parse(parsed.exportedAt):NaN;
+  return {workspace,media,sourceMode,exportedAt:Number.isFinite(timestamp)?new Date(timestamp).toISOString():null};
 }
 
 export function validateStudyData(ws) {

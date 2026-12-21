@@ -115,6 +115,8 @@ export function renderTrainersView(container,nav,state) {
   const get=sel=>container.querySelector(sel);
   const all=sel=>container.querySelectorAll(sel);
   const subjects=store.getSubjects();
+  const homeMode=state.homeWarmup, homeSubject=state.subjectId;
+  delete state.homeWarmup; // Navigation intent, not session data; consume it once.
   const subject=[state.subjectId,store.state.profile.studySubjectId,store.state.profile.lastSubjectId]
     .map(id=>subjects.find(s=>s.id===id)).find(Boolean) || subjects[0];
   if(!subject) {
@@ -142,6 +144,7 @@ export function renderTrainersView(container,nav,state) {
   }
   function menu() {
     state.mode=state.library=null;
+    state.warmupFromHome=false;
     const entries=modes.flatMap(({key})=>saved(key).map(set=>({set,key})));
     const mine=Boolean(state.mine && modes.length);
     const groups=new Map();
@@ -191,8 +194,22 @@ export function renderTrainersView(container,nav,state) {
       state.mine=false;
       store.selectStudySubject(state.subjectId);
     };
-    all('[data-tab]').forEach(btn=>btn.onclick=()=>{state.mine=btn.dataset.tab==='1';menu();});
-    all('[data-history]').forEach(btn=>btn.onclick=()=>{library(btn.dataset.history);window.scrollTo(0,0);});
+    all('[data-tab]').forEach(btn=>btn.onclick=()=>{
+      const nextMine=btn.dataset.tab==='1';
+      const changed=mine!==nextMine;
+      state.mine=nextMine;
+      menu();
+      if(changed) {
+        const panel=get('.trainer-catalogue,.hist-group,.history-lab > .empty-state');
+        if(panel) panel.dataset.enterMotion='panel';
+      }
+    });
+    all('[data-history]').forEach(btn=>btn.onclick=()=>{
+      library(btn.dataset.history);
+      const panel=get('.trainer-start');
+      if(panel) panel.dataset.enterMotion='panel';
+      window.scrollTo(0,0);
+    });
     if(mine)bindVariants(entries);
   }
   function variantList(entries) {
@@ -227,6 +244,7 @@ export function renderTrainersView(container,nav,state) {
   function library(mode) {
     state.mode=null;
     state.library=mode;
+    state.warmupFromHome=false;
     const descriptor=trainerByKey.get(mode);
     const entries=saved(mode).map(set=>({key:mode,set}));
     const best=store.getBestAttempt(scoreId(mode));
@@ -242,11 +260,12 @@ export function renderTrainersView(container,nav,state) {
     ${variantList(entries) || '<p class="study-muted trainer-note">Разминка доступна офлайн. Свой вариант можно создать с ИИ или импортировать по промпту.</p>'}`,
       'Тренажёры',()=>{menu();window.scrollTo(0,0);});
     get('[data-new]').onclick=()=>create(mode);
-    get('[data-warm]').onclick=()=>{
-      const set=checkHistorySet(mode,{mode,questions:trainerWarmups[mode]});
-      start(mode,historyRound(set.questions),false,true);
-    };
+    get('[data-warm]').onclick=()=>startBuiltInWarmup(mode);
     bindVariants(entries);
+  }
+  function startBuiltInWarmup(mode, fromHome=false) {
+    const set=checkHistorySet(mode,{mode,questions:trainerWarmups[mode]});
+    start(mode,historyRound(set.questions),false,true,fromHome);
   }
   function editVariant(mode,set) {
     const scopes=historyScopes(subject.topics,course).filter(s=>!s.studyScope.topicId);
@@ -297,13 +316,14 @@ export function renderTrainersView(container,nav,state) {
       run:set=>start(mode,historyRound(set.questions))
     });
   }
-  function start(mode,tasks,retry=false,warm=false) {
-    Object.assign(state,{mode,tasks,retry,warm,index:0,answers:[],checked:false,errors:[],finished:false});
+  function start(mode,tasks,retry=false,warm=false,warmupFromHome=false) {
+    Object.assign(state,{mode,tasks,retry,warm,warmupFromHome,index:0,answers:[],checked:false,errors:[],finished:false});
     draw();
     window.scrollTo(0,0);
   }
   function back() {
     if(state.finished || (!state.index && !state.answers.length) || confirm('Выйти из занятия? Ответы не сохранятся.')) {
+      if (state.warmupFromHome) return nav.navigate('home');
       returnToList(state.mode);window.scrollTo(0,0);
     }
   }
@@ -311,7 +331,7 @@ export function renderTrainersView(container,nav,state) {
     const {mode,tasks,index,answers,checked,errors,finished,warm}=state;
     const {title}=trainerByKey.get(mode);
     const head=`<h2>${title}</h2>`;
-    const backLabel=state.mine?'Мои варианты':'К тренажёру';
+    const backLabel=state.warmupFromHome?'Главная':state.mine?'Мои варианты':'К тренажёру';
     if(finished) {
       show(`<section class="card hist-end">${head}<p class="study-muted">${state.retry?'Повторение ошибок':warm?'Разминка завершена':'Занятие завершено'}</p>
         <strong class="large-title">${tasks.length-errors.length} из ${tasks.length}</strong>
@@ -319,7 +339,7 @@ export function renderTrainersView(container,nav,state) {
         <div class="trainer-actions">${errors.length?'<button class="btn btn-primary" data-retry>Повторить ошибки</button>':''}
         ${warm?'<button class="btn btn-primary" data-new>Создать вариант</button>':'<button class="btn btn-soft" data-again>Пройти ещё раз</button>'}
         <button class="btn btn-soft" data-all>Все тренажёры</button></div></section>`,backLabel,back);
-      get('[data-retry]')?.addEventListener('click',()=>start(mode,errors,true,warm));
+      get('[data-retry]')?.addEventListener('click',()=>start(mode,errors,true,warm,state.warmupFromHome));
       get('[data-again]')?.addEventListener('click',()=>start(mode,historyRound(tasks),state.retry));
       get('[data-new]')?.addEventListener('click',()=>create(mode));
       get('[data-all]').onclick=()=>{state.mine=false;menu();window.scrollTo(0,0);};
@@ -347,7 +367,7 @@ export function renderTrainersView(container,nav,state) {
       <div class="flow-row study-muted"><span>${state.retry?'Ошибки':warm?'Разминка':'Задание'} · ${index+1} из ${tasks.length}</span><span data-correct>Верно · ${index-errors.length}</span></div>
       <div class="progress-track"><div class="progress-fill" style="width:${100*index/tasks.length}%"></div></div>
       <div class="trainer-caption">${title}</div>
-      <h3 class="${mode==='algorithm'?'trainer-code':task.prompt.length>110?'trainer-reading':''}">${escapeHtml(task.prompt)}</h3>
+      <h3 data-trainer-heading tabindex="-1" class="${mode==='algorithm'?'trainer-code':task.prompt.length>110?'trainer-reading':''}">${escapeHtml(task.prompt)}</h3>
       <form><fieldset ${checked?'disabled':''}>${body}</fieldset>
       <div aria-live="polite" class="hist-result" hidden></div>
       <div class="trainer-submit"><button class="btn btn-primary" data-submit>Проверить</button></div>
@@ -439,6 +459,7 @@ export function renderTrainersView(container,nav,state) {
         state.checked=true;
         feedback(checkHistoryTask(task,answers));
         const result=get('.hist-result');
+        result.dataset.enterMotion='panel';
         const target=result.offsetHeight>window.innerHeight/2?result:submit;
         target.scrollIntoView({block:target===result?'start':'nearest'});
         return;
@@ -452,12 +473,18 @@ export function renderTrainersView(container,nav,state) {
           topicId:null,earned:tasks.length-errors.length,maxPoints:tasks.length});
       }
       draw();
+      const result=state.finished && get('.hist-end > h2');
+      if(result) result.dataset.enterMotion='panel';
       window.scrollTo(0,0);
     };
     refresh();
     if(checked)feedback(checkHistoryTask(task,answers));
   }
-  if(modes.some(m=>m.key===state.mode))draw();
+  if (subject.id===homeSubject && modes.some(m=>m.key===homeMode)
+      && trainerWarmups[homeMode]?.length && trainerWarmups[homeMode].every(task=>!task.photo && !task.map)) {
+    startBuiltInWarmup(homeMode,true);
+    get('[data-trainer-heading]')?.focus({preventScroll:true});
+  } else if(modes.some(m=>m.key===state.mode))draw();
   else if(modes.some(m=>m.key===state.library))library(state.library);
   else menu();
 }

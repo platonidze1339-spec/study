@@ -22,11 +22,17 @@ summary {cursor:pointer}
 .btn svg,.flow-row>svg,.icon-btn>svg,.tile-icon svg,.plan-module summary svg {width:20px;height:20px;flex-shrink:0}
 .btn span svg {height:100%;width:100%}
 .segment-btn {min-height:40px;font-size:14px}
-.tab-item {min-width:0;font-size:12px;line-height:1.2;padding:6px 0}
-.tab-item span {white-space:nowrap;letter-spacing:-.02em}
+.tab-item {min-width:0;min-height:44px;font-size:.75rem;line-height:1.2;padding:6px 0}
+.tab-item span:not(.tab-badge) {white-space:normal;overflow-wrap:anywhere;letter-spacing:-.02em}
 .tab-item.active svg {stroke-width:2.2;color:var(--blue-detail)}
 .tab-item.active {color:var(--ios-blue)}
+.tab-item.active::before {
+  content:"";position:absolute;inset-block-start:0;inset-inline-start:50%;transform:translateX(-50%);
+  width:20px;height:3px;border-radius:var(--radius-pill);background:currentColor;pointer-events:none
+}
+.ege-input:focus-visible {outline:3px solid var(--ios-blue);outline-offset:2px}
 .ios-tabbar-inner {grid-template-columns:1fr 1fr 1fr 1.16fr 1fr}
+:root {--tabbar-height:max(64px,4rem)}
 .tab-badge {background:#BE3249}
 .card,.question-card {box-shadow:0 2px 5px #15193a04}
 .card,.flow-row>*,.flow-title,.dashboard-grid>*,.grade-grid>* {min-width:0}
@@ -216,6 +222,35 @@ summary {cursor:pointer}
 .grade-grid small {padding-top:4px}
 .session-answer {width:100%;margin:8px 0 12px}
 .session-end {text-align:center;padding:32px 16px}
+
+/* Card steps keep controls steady; only the changed content moves. */
+:is([data-review-session],[data-review-complete]):not([data-card-motion=enter]),
+[data-review-session][data-card-motion=enter]:has(:focus-visible) {animation:none}
+
+@media (prefers-reduced-motion:no-preference) {
+  [data-review-session][data-card-motion=reveal] .flashcard-stage>span,
+  [data-review-complete][data-card-motion=done] .session-end>h2 {
+    animation:review-face-reveal 120ms var(--ease-ios);
+  }
+  [data-review-session][data-card-motion=advance] .flashcard-stage>span {
+    animation:review-face-advance 150ms var(--ease-ios);
+  }
+  @keyframes review-face-reveal {
+    from {opacity:.88}
+    to {opacity:1}
+  }
+  @keyframes review-face-advance {
+    from {opacity:.9;transform:translateY(3px)}
+    to {opacity:1;transform:translateY(0)}
+  }
+}
+
+@media (prefers-reduced-motion:reduce) {
+  :is([data-review-session],[data-review-complete]),
+  :is([data-review-session],[data-review-complete]) * {animation:none;transition:none}
+  :is([data-review-session],[data-review-complete]) :is(.btn,.icon-btn,.flashcard-stage):active {transform:none}
+}
+
 .q-nav-pill {width:40px;height:40px}
 .q-nav-pill[aria-current=step] {box-shadow:inset 0 0 0 2px var(--ios-blue)}
 .runner-header {position:relative;margin-bottom:14px;padding:8px 16px 14px;z-index:2}
@@ -283,7 +318,6 @@ summary {cursor:pointer}
   .btn-sm {padding-inline:11px}
   .flow-row {gap:9px}
   .step-actions .btn {min-width:32%}
-  .tab-item {font-size:11px}
   .ios-topbar-inner:has(#btn-back-home) {padding:8px 12px;gap:6px}
   .ios-topbar #btn-back-home span:last-child {display:none}
   .ios-topbar #btn-back-home {flex:none;min-width:44px}
@@ -307,7 +341,6 @@ summary {cursor:pointer}
   .flow-row {gap:7px}
   .plan-filters {grid-template-columns:minmax(0,1fr) 126px}
   .plan-filters .ege-input {padding-inline:7px;font-size:15px}
-  .tab-item {font-size:10.5px}
 }
 @media(max-width:355px) {
   .page-container {padding-inline:12px}
@@ -319,8 +352,25 @@ summary {cursor:pointer}
   .hero-copy .btn {padding-inline:10px}
   [data-subtab] {font-size:12px;padding-inline:4px}
 }
+/* Keep the next useful activity and its fallback together in the Home hero. */
+.study-hero[data-home-step] .hero-label,
+.study-hero[data-home-step] .hero-step-detail {font-size:.875rem;line-height:1.45}
+.study-hero[data-home-step] h2 {font-size:clamp(1.375rem,3.8vw,1.875rem)}
+.study-hero[data-home-step] .study-actions {gap:8px;align-items:flex-start}
+.study-hero[data-home-step] #continue,
+.study-hero[data-home-step] .hero-tests {max-inline-size:100%;font-size:.9375rem;line-height:1.3}
+.study-hero[data-home-step] #continue {min-height:48px}
+.study-hero[data-home-step] .hero-tests {min-height:44px;background:#302579}
+.study-hero[data-home-step] :is(#continue,.hero-tests):focus-visible {outline-color:#E5E1FF}
+[data-theme=light] .study-hero[data-home-step] .hero-tests {background:var(--bg-card)}
+[data-theme=light] .study-hero[data-home-step] :is(#continue,.hero-tests):focus-visible {outline-color:var(--ios-blue)}
+@media(max-width:740px) {
+  .study-hero[data-home-step] .hero-copy {width:100%}
+  .study-hero[data-home-step] .hero-copy :is(h2,.hero-label,.hero-step-detail) {max-inline-size:100%}
+}
+
 @media (prefers-reduced-motion:reduce) {
-  *,*::before,*::after {animation-duration:.01ms!important;transition-duration:.01ms!important;scroll-behavior:auto!important}
+  *,*::before,*::after {animation:none!important;transition:none!important;scroll-behavior:auto!important}
 }
 @media screen {
   [data-theme=dark] :is(.nb-menu .tool-btn,.nb-outline [data-jump],.nb-modes button,.nb-comment small) {color:var(--text-primary)}
@@ -556,3 +606,15 @@ body:has(#install-focus[open]) {overflow:hidden}
 #install-focus li::marker {color:var(--ios-blue);font-weight:700}
 #install-focus button {width:100%;min-height:46px}
 #install-focus .section-link {color:var(--ios-blue);margin-top:4px}
+
+/* Навигация и результаты занятий */
+.topic-context-info .topic-practice {margin-top:4px;padding-block:5px;font-size:13px}
+.topic-hints .topic-score {font-weight:650;color:var(--text-primary)}
+.attempt-pair {display:flex;flex-wrap:wrap;gap:6px 16px;margin-top:10px;font-size:13px;color:var(--text-secondary)}
+.attempt-pair b {color:var(--text-primary)}
+.problem-map {margin-bottom:16px}
+.problem-map p {margin:6px 0 12px}
+.settings-group {margin-bottom:18px;border-block:1px solid var(--border-hairline)}
+.settings-group > summary {cursor:pointer;font-weight:650;padding:16px 0}
+.settings-group[open] {padding-bottom:12px}
+.settings-group .section-header {flex-wrap:wrap;gap:8px}

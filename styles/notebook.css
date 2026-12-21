@@ -250,3 +250,172 @@
   #nb-print .adv-table {width:100%;min-width:0;table-layout:fixed}
   #nb-print .adv-table :is(td,th) {min-width:0;overflow-wrap:anywhere}
 }
+
+/* With the global dock absent, the existing Home action must stay recognizable. */
+#view-root:has([data-subtab="notes"].active) #btn-back-home {min-block-size:44px}
+#view-root:has([data-subtab="notes"].active) #btn-back-home span:last-child {display:inline}
+
+.editor-toolbar .switch-tools {display:none}
+@media (max-width:640px) {
+  /* Restore two independent strips so the utility row doesn't steal editing width. */
+  .nb-work .editor-shell:not(.editor-side) .editor-toolbar:not([hidden]) {
+    flex-direction:column;align-items:stretch;gap:4px;padding:6px;overflow:visible
+  }
+  .nb-work .editor-shell:not(.editor-side) .editor-toolbar .toolbar-row {
+    flex:0 0 auto;min-width:0;overflow-x:auto;flex-wrap:nowrap;padding-inline-end:6px
+  }
+  .nb-work .editor-toolbar .tool-btn {min-inline-size:44px;min-block-size:44px}
+  .nb-work .editor-toolbar .tool-btn:focus-visible {outline-offset:-3px}
+  /* A very short visual viewport still needs room for the line being written. */
+  .notes-compact .nb-work .editor-shell:not(.editor-side) .editor-toolbar:not([hidden]) {
+    flex-direction:row;align-items:center;gap:6px
+  }
+  .notes-compact .nb-work .editor-shell:not(.editor-side) .editor-toolbar .toolbar-row {
+    flex:1 1 0;overflow-x:auto
+  }
+  .notes-compact .nb-work .editor-shell:not(.editor-side) .editor-toolbar .switch-tools {
+    display:inline-flex;flex:none;color:var(--ios-blue);background:var(--ios-blue-soft)
+  }
+  /* A hidden file input is the last child; the last div is the second tool strip. */
+  .notes-compact .nb-work .editor-shell:not(.editor-side) .editor-toolbar:not(.extra-tools) .toolbar-row:last-of-type,
+  .notes-compact .nb-work .editor-shell:not(.editor-side) .editor-toolbar.extra-tools .toolbar-row:first-of-type {display:none}
+}
+
+@media screen and (min-width:1200px) {
+  /* Center the workspace as a group; content inside it still uses one left edge. */
+  #view-root:has([data-subtab="notes"].active):not(:has(.reader-active)) {
+    --notes-frame-limit:clamp(1120px,91vw,1340px);
+    --notes-column:clamp(55rem,67vw,60rem);
+    --notes-source-track:clamp(240px,22vw,320px);
+    /* Match the two 20px inline gutters of the subject bar and page. */
+    --notes-frame:min(var(--notes-frame-limit),calc(var(--notes-column) + var(--notes-aside,0px) + 40px));
+  }
+  #view-root:has([data-subtab="notes"].active):has(.with-outline,.with-source):not(:has(.reader-active)) {
+    --notes-frame-limit:clamp(1200px,94vw,1480px);
+  }
+  #view-root:has(> .page-container .with-outline) {--notes-aside:204px}
+  #view-root:has(> .page-container .with-source) {--notes-aside:calc(var(--notes-source-track) + 14px)}
+  #view-root:has(> .page-container .with-source.with-outline) {--notes-aside:calc(var(--notes-source-track) + 188px)}
+  #view-root:has([data-subtab="notes"].active):not(:has(.reader-active))
+    > .page-container,
+  #view-root:has([data-subtab="notes"].active):not(:has(.reader-active))
+    > .ios-topbar > .ios-topbar-inner {max-width:var(--notes-frame)}
+  .notes-view .nb-work.with-source {grid-template-columns:var(--notes-source-track,36%) minmax(0,1fr)}
+  .notes-view .nb-work.with-source.with-outline {grid-template-columns:160px var(--notes-source-track,32%) minmax(0,1fr)}
+
+  /* Give multi-column material some of the spare desktop margin, not its paragraphs.
+     A count buys space; it does not decide which tables fit or need scrolling. */
+  #view-root:has([data-subtab="notes"].active):not(:has(.reader-active)):has(.nb-work .adv-table tr:first-child>:nth-child(4)) {
+    --notes-frame:min(var(--notes-frame-limit),calc(var(--notes-column) + var(--notes-aside,0px) + 40px + min(12vw,12rem)));
+  }
+  /* Keep the pre-existing measure in both modes; reading lacks the handle gutter. */
+  .notes-view .nb-work .editor-blocks > .nb-block:not(:has([data-btype="table"])) {max-inline-size:calc(var(--notes-column) - 58px)}
+  .notes-view .nb-work .nb-read .editor-blocks > .nb-block:not(:has([data-btype="table"])) {max-inline-size:calc(var(--notes-column) - 42px)}
+}
+@media screen {
+  .notes-view .nb-work .adv-table-scroll:focus-visible {outline:2px solid var(--ios-blue);outline-offset:-2px}
+}
+@media screen and (min-width:1200px) {
+  /* Use automatic fitting only in the desktop workspace. On smaller screens,
+     keep the original readable column widths and local swipe to other columns. */
+  .notes-view .nb-work .adv-table-card {inline-size:fit-content;min-inline-size:min(100%,13.875rem);max-inline-size:100%}
+  .notes-view .nb-work .adv-table-card > :is(.adv-table-bar,.nb-row) {contain:inline-size}
+  .notes-view .nb-work .adv-table {inline-size:100%;min-inline-size:0}
+  .notes-view .nb-work .adv-table :is(th,td) {min-inline-size:calc(5ch + 1.2rem)}
+  .notes-view .nb-work .adv-table .cell-editable {max-inline-size:24rem}
+  .notes-view .nb-work {
+    --notes-table-cell-gutter:clamp(7px,.6vw,11px);
+  }
+  /* Reclaim cell gutters where the outline uses part of a narrower desktop.
+     Keep the whole words and full font size, without resizing either track. */
+  .notes-view .nb-work.with-outline {
+    --notes-table-cell-gutter:min(clamp(7px,.6vw,11px),max(4px,calc(1.5vw - 14px)));
+  }
+  .notes-view .nb-work .adv-table:has(tr:first-child>:nth-child(4)) :is(th,td) {padding-inline:var(--notes-table-cell-gutter)}
+}
+
+/* Topic notebook chooser: navigation outside the saved notebook content. */
+.topic-notes-list {min-inline-size:0;margin-block:14px 0}
+.topic-notes-list-header {display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px 14px;margin-block-end:10px}
+.topic-notes-list-title {font-size:clamp(17px,2vw,21px);line-height:1.28;margin:0;font-weight:700}
+.topic-notes-list-add,.topic-note-editor-action {display:inline-flex;align-items:center;justify-content:center;gap:6px;min-block-size:44px}
+.topic-notes-list-add > span,.topic-note-editor-action > span {display:inline-flex;inline-size:16px;block-size:16px;flex:none}
+.topic-notes-list-add svg,.topic-note-editor-action svg,.topic-note-choice svg {inline-size:100%;block-size:100%}
+.topic-notes-list-items {list-style:none;padding:0;margin:0;display:grid;gap:7px}
+.topic-note-choice {inline-size:100%;display:flex;align-items:center;gap:10px;text-align:start;padding:9px 12px;min-block-size:52px;
+  border-radius:14px;border:1px solid var(--border-strong);background:var(--bg-card);color:var(--text-primary)}
+.topic-note-choice-icon,.topic-note-choice-chevron {display:inline-flex;inline-size:18px;block-size:18px;flex:none;color:var(--ios-blue)}
+.topic-note-choice-chevron {color:var(--text-secondary)}
+.topic-note-choice-copy {min-inline-size:0;flex:1;display:grid;gap:3px;overflow-wrap:anywhere}
+.topic-note-choice-name {font-size:15px;font-weight:650;line-height:1.28}
+.topic-note-choice-preview {white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-size:12px;line-height:1.3;color:var(--text-secondary)}
+.topic-note-editor-action {border-radius:9px;padding-inline:8px;color:var(--ios-blue);font-size:13px;font-weight:650}
+.nb-header > .topic-note-editor-action {margin-inline-start:auto}
+.reader-active .topic-note-editor-action {display:none}
+:is(.topic-notes-list-add,.topic-note-choice,.topic-note-editor-action):focus-visible {outline:2px solid var(--ios-blue);outline-offset:-2px}
+@media (hover:hover) {
+  .topic-note-choice:hover,.topic-note-editor-action:hover {background:var(--bg-hover)}
+}
+
+/* One persistent return, inside the existing subject bar; no extra sticky row. */
+.ios-topbar-inner:has(.topic-note-sticky-back) :is(#btn-back-home,[data-subject-top-actions]) {flex:none}
+.topic-note-sticky-back {
+  display:inline-flex;align-items:center;justify-content:center;flex:none;gap:6px;
+  min-inline-size:44px;min-block-size:44px;padding:0 10px;border-radius:12px;
+  background:var(--bg-subtle);color:var(--ios-blue);font-size:13px;font-weight:650;white-space:nowrap
+}
+.topic-note-sticky-icon {display:inline-flex;inline-size:17px;block-size:17px;flex:none}
+.topic-note-sticky-icon svg {inline-size:100%;block-size:100%}
+.topic-note-sticky-back:focus-visible {outline:2px solid var(--ios-blue);outline-offset:-2px}
+@media (hover:hover) {
+  .topic-note-sticky-back:hover {background:var(--bg-hover)}
+}
+@media (min-width:1000px) {
+  .ios-topbar-inner:has(.topic-note-sticky-back) {display:grid;grid-template-columns:minmax(0,1fr) minmax(0,20rem) minmax(0,1fr)}
+  .ios-topbar-inner:has(.topic-note-sticky-back) #btn-back-home {justify-self:start}
+  .ios-topbar-inner:has(.topic-note-sticky-back) [data-subject-top-label] {justify-self:center;max-inline-size:100%}
+  .ios-topbar-inner:has(.topic-note-sticky-back) [data-subject-top-actions] {justify-self:end}
+}
+@media (max-width:640px) {
+  .topic-note-sticky-back {inline-size:44px;padding:0}
+  .topic-note-sticky-label {display:none}
+}
+@media (max-width:360px) {
+  .ios-topbar-inner:has(#btn-back-home):has(.topic-note-sticky-back) {padding-inline:6px;gap:4px;--subject-home-inline:6px;--subject-action-gap:4px}
+  .ios-topbar-inner:has(.topic-note-sticky-back) [data-subject-top-label] > span:first-child {display:none}
+}
+
+/* Note modes lead; secondary tools stay quiet without changing their hit areas. */
+@media screen {
+  .nb-header > :is(.nb-row,.reader-tools) .tool-btn {
+    background:var(--bg-card);color:var(--text-secondary);
+    box-shadow:inset 0 0 0 1px var(--border-hairline)
+  }
+  .nb-header > .nb-row :is([data-tool=note-more],[data-tool=search]) {
+    background:var(--ios-blue-soft);color:var(--ios-blue);
+    box-shadow:inset 0 0 0 1px var(--border-strong)
+  }
+  .nb-header .nb-modes button[aria-pressed=true] {
+    box-shadow:inset 0 -2px var(--ios-blue),var(--shadow-segment)
+  }
+  .nb-work .nb-outline [data-jump].current {
+    background:var(--ios-blue-soft);color:var(--text-primary);
+    box-shadow:inset 2px 0 var(--ios-blue)
+  }
+  .nb-header :is(.nb-modes button,.tool-btn):focus-visible,
+  .nb-work .nb-outline [data-jump]:focus-visible {
+    outline:2px solid var(--ios-blue);outline-offset:-2px
+  }
+}
+@media screen and (hover:hover) {
+  .nb-header :is(.nb-modes button[aria-pressed=false],.tool-btn):hover,
+  .nb-work .nb-outline [data-jump]:not(.current):hover {background:var(--bg-hover)}
+}
+@media screen and (hover:hover) and (prefers-reduced-motion:no-preference) {
+  .nb-header :is(.nb-modes button,.tool-btn),
+  .nb-work .nb-outline [data-jump] {transition:background-color 110ms ease-out}
+}
+@media screen and (prefers-reduced-motion:reduce) {
+  .nb-header .tool-btn:active {transform:none}
+}
+
